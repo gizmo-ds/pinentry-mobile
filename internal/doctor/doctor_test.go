@@ -70,3 +70,18 @@ func TestOriginValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestPeerResetHint(t *testing.T) {
+	// 无 socket_group 时不触发
+	if peerResetHint("", fmt.Errorf("connection reset by peer")) {
+		t.Fatal("should not hint when socket_group is empty")
+	}
+	// 有组但错误不匹配时不触发
+	if peerResetHint("shim", fmt.Errorf("connection refused")) {
+		t.Fatal("should not hint when error lacks 'reset by peer'")
+	}
+	// 有组且错误匹配时触发
+	if !peerResetHint("shim", fmt.Errorf("read tcp: connection reset by peer")) {
+		t.Fatal("should hint when socket_group is set and error contains 'reset by peer'")
+	}
+}
