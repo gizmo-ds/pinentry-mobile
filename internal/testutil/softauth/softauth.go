@@ -1,4 +1,4 @@
-package auth
+package softauth
 
 import (
 	"crypto/ecdsa"
@@ -13,13 +13,16 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 )
 
-type softAuthenticator struct {
+type Authenticator struct {
+	rpID         string
+	origin       string
+	userHandle   []byte
 	credentialID []byte
 	privateKey   *ecdsa.PrivateKey
 	signCount    uint32
 }
 
-func newSoftAuthenticator() (*softAuthenticator, error) {
+func New(rpID, origin string, userHandle []byte) (*Authenticator, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
@@ -28,11 +31,15 @@ func newSoftAuthenticator() (*softAuthenticator, error) {
 	if _, err := rand.Read(credentialID); err != nil {
 		return nil, err
 	}
-	return &softAuthenticator{credentialID: credentialID, privateKey: key}, nil
+	return &Authenticator{rpID: rpID, origin: origin, userHandle: userHandle, credentialID: credentialID, privateKey: key}, nil
 }
 
-func (a *softAuthenticator) register(challenge protocol.URLEncodedBase64, prfEnabled bool) ([]byte, error) {
-	clientData, err := clientDataJSON("webauthn.create", challenge)
+func (a *Authenticator) CredentialID() []byte {
+	return append([]byte(nil), a.credentialID...)
+}
+
+func (a *Authenticator) Register(challenge protocol.URLEncodedBase64, prfEnabled bool) ([]byte, error) {
+	clientData, err := a.clientDataJSON("webauthn.create", challenge)
 	if err != nil {
 		return nil, err
 	}
@@ -70,8 +77,8 @@ func (a *softAuthenticator) register(challenge protocol.URLEncodedBase64, prfEna
 	})
 }
 
-func (a *softAuthenticator) assert(challenge protocol.URLEncodedBase64) ([]byte, error) {
-	clientData, err := clientDataJSON("webauthn.get", challenge)
+func (a *Authenticator) Assert(challenge protocol.URLEncodedBase64) ([]byte, error) {
+	clientData, err := a.clientDataJSON("webauthn.get", challenge)
 	if err != nil {
 		return nil, err
 	}
@@ -92,14 +99,14 @@ func (a *softAuthenticator) assert(challenge protocol.URLEncodedBase64) ([]byte,
 			"clientDataJSON":    encode(clientData),
 			"authenticatorData": encode(authData),
 			"signature":         encode(signature),
-			"userHandle":        encode(accountID),
+			"userHandle":        encode(a.userHandle),
 		},
 		"clientExtensionResults": map[string]any{},
 	})
 }
 
-func (a *softAuthenticator) authenticatorData(attested bool) []byte {
-	rpHash := sha256.Sum256([]byte("example.com"))
+func (a *Authenticator) authenticatorData(attested bool) []byte {
+	rpHash := sha256.Sum256([]byte(a.rpID))
 	data := append([]byte(nil), rpHash[:]...)
 	flags := byte(0x05)
 	if attested {
@@ -111,11 +118,11 @@ func (a *softAuthenticator) authenticatorData(attested bool) []byte {
 	return append(data, count[:]...)
 }
 
-func clientDataJSON(ceremony string, challenge protocol.URLEncodedBase64) ([]byte, error) {
+func (a *Authenticator) clientDataJSON(ceremony string, challenge protocol.URLEncodedBase64) ([]byte, error) {
 	return json.Marshal(map[string]any{
 		"type":        ceremony,
 		"challenge":   encode(challenge),
-		"origin":      "https://pin.example.com",
+		"origin":      a.origin,
 		"crossOrigin": false,
 	})
 }

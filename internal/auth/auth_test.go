@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	pmcrypto "github.com/gizmo-ds/pinentry-mobile/internal/crypto"
 	"github.com/gizmo-ds/pinentry-mobile/internal/store"
+	"github.com/gizmo-ds/pinentry-mobile/internal/testutil/softauth"
 )
 
 func TestPairAndRuntimeAssertion(t *testing.T) {
@@ -18,7 +20,7 @@ func TestPairAndRuntimeAssertion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	authenticator, err := newSoftAuthenticator()
+	authenticator, err := softauth.New("example.com", "https://pin.example.com", accountID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,14 +28,14 @@ func TestPairAndRuntimeAssertion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registration, err := authenticator.register(pair.Creation.Response.Challenge, true)
+	registration, err := authenticator.Register(pair.Creation.Response.Challenge, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.BeginPairAssertion(pair, authenticator.credentialID); err != nil {
+	if _, err := service.BeginPairAssertion(pair, authenticator.CredentialID()); err != nil {
 		t.Fatal(err)
 	}
-	assertion, err := authenticator.assert(pair.Assertion.Response.Challenge)
+	assertion, err := authenticator.Assert(pair.Assertion.Response.Challenge)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +74,7 @@ func TestPairAndRuntimeAssertion(t *testing.T) {
 	if !bytes.Equal([]byte(prf.EvalByCredential[encode(stored[0].CredentialID)].First), stored[0].PRFSalt) {
 		t.Fatal("device-specific PRF salt was not used")
 	}
-	assertion, err = authenticator.assert(request.Options.Response.Challenge)
+	assertion, err = authenticator.Assert(request.Options.Response.Challenge)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,16 +97,16 @@ func TestPairFailsClosedWithoutPRF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	authenticator, _ := newSoftAuthenticator()
+	authenticator, _ := softauth.New("example.com", "https://pin.example.com", accountID)
 	pair, err := service.BeginPair("pair-b", "device-b", "No PRF", bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	registration, _ := authenticator.register(pair.Creation.Response.Challenge, false)
-	if _, err := service.BeginPairAssertion(pair, authenticator.credentialID); err != nil {
+	registration, _ := authenticator.Register(pair.Creation.Response.Challenge, false)
+	if _, err := service.BeginPairAssertion(pair, authenticator.CredentialID()); err != nil {
 		t.Fatal(err)
 	}
-	assertion, _ := authenticator.assert(pair.Assertion.Response.Challenge)
+	assertion, _ := authenticator.Assert(pair.Assertion.Response.Challenge)
 	envelope, _ := pmcrypto.Encrypt(pair.KPair, pmcrypto.PairAAD(pair.ID), bytes.Repeat([]byte{3}, 32))
 	if err := service.FinishPair(pair, registration, assertion, envelope); err == nil {
 		t.Fatal("expected registration without PRF to fail")
@@ -112,6 +114,10 @@ func TestPairFailsClosedWithoutPRF(t *testing.T) {
 	if devices, _ := devices.List(); len(devices) != 0 {
 		t.Fatal("device without PRF was persisted")
 	}
+}
+
+func encode(value []byte) string {
+	return base64.RawURLEncoding.EncodeToString(value)
 }
 
 func TestRejectPRFResults(t *testing.T) {
