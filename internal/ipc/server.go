@@ -91,6 +91,7 @@ func Listen(socketPath, socketGroup, version, routingMode string, manager *Manag
 			writeSessionError(w, err)
 			return
 		}
+		defer zero(result.PIN)
 		writeJSON(w, http.StatusOK, result)
 	})
 	mux.HandleFunc("POST /ipc/sessions/{id}/retry", func(w http.ResponseWriter, r *http.Request) {

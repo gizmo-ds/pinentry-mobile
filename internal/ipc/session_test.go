@@ -28,6 +28,9 @@ func TestSessionDeliverWaitAndRetry(t *testing.T) {
 	if result := <-waiting; result.Status != StatusApproved || string(result.PIN) != "first" {
 		t.Fatalf("unexpected first result: %+v", result)
 	}
+	if retained := m.sessions[created.ID].result.PIN; retained != nil {
+		t.Fatal("daemon retained a PIN copy after delivery")
+	}
 
 	next, err := m.Retry(created.ID, 1, "Bad passphrase")
 	if err != nil {

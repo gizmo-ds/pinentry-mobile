@@ -75,6 +75,8 @@ func (m *Manager) Wait(ctx context.Context, id string, attempt int) (WaitResult,
 		defer m.mu.Unlock()
 		result := s.result
 		result.PIN = append([]byte(nil), s.result.PIN...)
+		zero(s.result.PIN)
+		s.result.PIN = nil
 		return result, nil
 	case <-ctx.Done():
 		return WaitResult{}, ctx.Err()
