@@ -1,0 +1,65 @@
+package ntfy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/gizmo-ds/pinentry-mobile/internal/notifier"
+)
+
+type Config struct {
+	Server   string
+	Topic    string
+	Token    string
+	Username string
+	Password string
+}
+
+type Notifier struct {
+	config Config
+	client *http.Client
+}
+
+func New(config Config) *Notifier {
+	return &Notifier{config: config, client: &http.Client{Timeout: 10 * time.Second}}
+}
+
+func (n *Notifier) Name() string {
+	return "ntfy"
+}
+
+func (n *Notifier) Send(ctx context.Context, event notifier.Event) error {
+	if n.config.Server == "" || n.config.Topic == "" || event.ApproveURL == "" {
+		return errors.New("ntfy server, topic, and approval URL are required")
+	}
+	endpoint := strings.TrimRight(n.config.Server, "/") + "/" + url.PathEscape(n.config.Topic)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader("Pinentry approval is waiting. Open the link on your phone."))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Title", "Pinentry Approval Required")
+	req.Header.Set("Priority", "high")
+	req.Header.Set("Tags", "lock")
+	req.Header.Set("Click", event.ApproveURL)
+	if n.config.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+n.config.Token)
+	} else if n.config.Username != "" {
+		req.SetBasicAuth(n.config.Username, n.config.Password)
+	}
+	response, err := n.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("send ntfy notification: %w", err)
+	}
+	defer response.Body.Close()
+	io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("ntfy returned %s", response.Status)
+	}
+	return nil
+}
