@@ -43,6 +43,12 @@ type RetryRequest struct {
 	ErrorMsg  string `json:"error_msg"`
 }
 
+type SessionStatus struct {
+	State     string `json:"state"`
+	AttemptNo int    `json:"attempt_no"`
+	ErrorMsg  string `json:"error_msg,omitempty"`
+}
+
 type Health struct {
 	Version     string `json:"version"`
 	Running     bool   `json:"running"`

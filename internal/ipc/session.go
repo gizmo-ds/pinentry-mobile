@@ -159,6 +159,26 @@ func (m *Manager) Close(id string) error {
 	return nil
 }
 
+func (m *Manager) Request(id string) (CreateRequest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[id]
+	if !ok {
+		return CreateRequest{}, ErrNotFound
+	}
+	return s.request, nil
+}
+
+func (m *Manager) Status(id string) (SessionStatus, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[id]
+	if !ok {
+		return SessionStatus{}, ErrNotFound
+	}
+	return SessionStatus{State: s.state, AttemptNo: s.attempt, ErrorMsg: s.request.ErrorMsg}, nil
+}
+
 func (m *Manager) getAttemptLocked(id string, attempt int) (*approvalSession, error) {
 	s, ok := m.sessions[id]
 	if !ok {

@@ -39,6 +39,14 @@ func TestSessionDeliverWaitAndRetry(t *testing.T) {
 	if next.AttemptNo != 2 {
 		t.Fatalf("attempt = %d, want 2", next.AttemptNo)
 	}
+	status, err := m.Status(created.ID)
+	if err != nil || status.State != "pending" || status.AttemptNo != 2 || status.ErrorMsg != "Bad passphrase" {
+		t.Fatalf("retry status = %+v, %v", status, err)
+	}
+	request, err := m.Request(created.ID)
+	if err != nil || request.Type != "gpg" || request.ErrorMsg != "Bad passphrase" {
+		t.Fatalf("request metadata = %+v, %v", request, err)
+	}
 	if err := m.Deliver(created.ID, 1, []byte("stale")); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale delivery error = %v", err)
 	}
