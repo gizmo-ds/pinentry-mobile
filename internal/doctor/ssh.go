@@ -12,47 +12,49 @@ import (
 	"time"
 )
 
+const sshCheck = "SSH & ssh-add -c"
+
 func (r *runner) checkSSH(ctx context.Context) {
 	askpass := os.Getenv("SSH_ASKPASS")
 	if askpass == "" || os.Getenv("SSH_ASKPASS_REQUIRE") != "force" {
-		r.add("SSH 与 ssh-add -c", Fail, "当前 Shell 缺少 SSH_ASKPASS 或 SSH_ASKPASS_REQUIRE=force", "export SSH_ASKPASS=/usr/local/bin/askpass-mobile SSH_ASKPASS_REQUIRE=force")
+		r.add(sshCheck, Fail, "SSH_ASKPASS or SSH_ASKPASS_REQUIRE=force is not set in this shell", "export SSH_ASKPASS=/usr/local/bin/askpass-mobile SSH_ASKPASS_REQUIRE=force")
 		return
 	}
 	if info, err := os.Stat(askpass); err != nil || info.Mode()&0o111 == 0 {
-		r.add("SSH 与 ssh-add -c", Fail, "SSH_ASKPASS 不可执行: "+askpass, "修复 SSH_ASKPASS 路径及执行权限")
+		r.add(sshCheck, Fail, "SSH_ASKPASS is not executable: "+askpass, "Fix SSH_ASKPASS path and permissions")
 		return
 	}
 	versionOutput, err := exec.CommandContext(ctx, "ssh", "-V").CombinedOutput()
 	if err != nil || !openSSHAtLeast84(string(versionOutput)) {
-		r.add("SSH 与 ssh-add -c", Fail, "需要 OpenSSH 8.4+: "+strings.TrimSpace(string(versionOutput)), "升级 OpenSSH")
+		r.add(sshCheck, Fail, "OpenSSH 8.4+ required: "+strings.TrimSpace(string(versionOutput)), "Upgrade OpenSSH")
 		return
 	}
 	socket := os.Getenv("SSH_AUTH_SOCK")
 	if socket == "" {
-		r.add("SSH 与 ssh-add -c", Fail, "SSH_AUTH_SOCK 未设置", "启动原生 ssh-agent 并设置 SSH_AUTH_SOCK")
+		r.add(sshCheck, Fail, "SSH_AUTH_SOCK is not set", "Start native ssh-agent and export SSH_AUTH_SOCK")
 		return
 	}
 	pid, err := socketPID(socket)
 	if err != nil {
-		r.add("SSH 与 ssh-add -c", Fail, fmt.Sprintf("无法定位 agent: %v", err), "确认 SSH_AUTH_SOCK 指向原生 ssh-agent")
+		r.add(sshCheck, Fail, fmt.Sprintf("failed to locate agent: %v", err), "Ensure SSH_AUTH_SOCK points to native ssh-agent")
 		return
 	}
 	cmdline, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 	command := strings.ToLower(string(cmdline))
 	if strings.Contains(command, "gcr-ssh-agent") || strings.Contains(command, "gnome-keyring") || !strings.Contains(filepath.Base(strings.Split(command, "\x00")[0]), "ssh-agent") {
-		r.add("SSH 与 ssh-add -c", Fail, fmt.Sprintf("PID %d 不是原生 ssh-agent: %q", pid, strings.ReplaceAll(string(cmdline), "\x00", " ")), "改用 /usr/bin/ssh-agent，避免 GNOME Keyring/gcr 接管")
+		r.add(sshCheck, Fail, fmt.Sprintf("PID %d is not native ssh-agent: %q", pid, strings.ReplaceAll(string(cmdline), "\x00", " ")), "Use /usr/bin/ssh-agent instead of GNOME Keyring / gcr")
 		return
 	}
 	environ, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
 	if err != nil {
-		r.add("SSH 与 ssh-add -c", Warn, fmt.Sprintf("原生 ssh-agent peer PID %d 已识别，但 /proc 环境不可读，SSH_ASKPASS 未核实: %v", pid, err), "完成一次 ssh-add -c 行为验证；不要仅凭权限拒绝推断配置错误")
+		r.add(sshCheck, Warn, fmt.Sprintf("native ssh-agent peer PID %d found, but /proc environ is unreadable (SSH_ASKPASS unverified): %v", pid, err), "Verify with a real `ssh-add -c` sign; permission denial alone does not indicate misconfiguration")
 		return
 	}
 	if !hasEnv(environ, "SSH_ASKPASS", askpass) || !hasEnv(environ, "SSH_ASKPASS_REQUIRE", "force") {
-		r.add("SSH 与 ssh-add -c", Fail, fmt.Sprintf("ssh-agent PID %d 自身缺少 SSH_ASKPASS/force", pid), "在 ssh-agent systemd override 中注入环境并执行 systemctl --user restart ssh-agent")
+		r.add(sshCheck, Fail, fmt.Sprintf("ssh-agent PID %d is missing SSH_ASKPASS/force", pid), "Add Environment= overrides to ssh-agent systemd unit and run: systemctl --user restart ssh-agent")
 		return
 	}
-	r.add("SSH 与 ssh-add -c", Pass, fmt.Sprintf("%s；原生 ssh-agent PID %d 已继承 askpass 环境", strings.TrimSpace(string(versionOutput)), pid), "")
+	r.add(sshCheck, Pass, fmt.Sprintf("%s; native ssh-agent PID %d has askpass env", strings.TrimSpace(string(versionOutput)), pid), "")
 }
 
 func openSSHAtLeast84(version string) bool {

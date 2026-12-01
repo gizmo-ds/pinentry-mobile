@@ -66,7 +66,7 @@ func TestSSHCheckWithIsolatedAgent(t *testing.T) {
 	if len(r.report.Checks) != 1 || r.report.Checks[0].Status != Warn {
 		t.Fatalf("SSH report = %+v", r.report.Checks)
 	}
-	if !strings.Contains(r.report.Checks[0].Detail, strconv.Itoa(agent.Process.Pid)) || !strings.Contains(r.report.Checks[0].Detail, "未核实") {
+	if !strings.Contains(r.report.Checks[0].Detail, strconv.Itoa(agent.Process.Pid)) || !strings.Contains(r.report.Checks[0].Detail, "unverified") {
 		t.Fatalf("SSH report did not identify peer and limitation: %+v", r.report.Checks[0])
 	}
 }
@@ -77,5 +77,44 @@ func TestOpenSSHVersion(t *testing.T) {
 	}
 	if openSSHAtLeast84("OpenSSH_8.3p1") || openSSHAtLeast84("unknown") {
 		t.Fatal("unsupported OpenSSH version accepted")
+	}
+}
+
+func TestGPGConfOptionEnabledParsing(t *testing.T) {
+	listed := []byte("ignore-cache-for-signing:8:0:desc:0:0::::\nother:8:0:desc:0:0::::1\n")
+	if gpgConfOptionEnabled(listed, "ignore-cache-for-signing") {
+		t.Fatal("a listed but unset option must not count as enabled")
+	}
+	enabled := []byte("ignore-cache-for-signing:8:0:desc:0:0::::1\n")
+	if !gpgConfOptionEnabled(enabled, "ignore-cache-for-signing") || gpgConfOptionEnabled(enabled, "missing") {
+		t.Fatal("enabled option parsing is wrong")
+	}
+}
+
+func TestGPGConfOptionEnabledAgainstRealGpgconf(t *testing.T) {
+	if _, err := exec.LookPath("gpgconf"); err != nil {
+		t.Skip("gpgconf is not installed")
+	}
+	list := func(config string) []byte {
+		home := filepath.Join(t.TempDir(), "gnupg")
+		if err := os.Mkdir(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if config != "" {
+			if err := os.WriteFile(filepath.Join(home, "gpg-agent.conf"), []byte(config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		output, err := exec.Command("gpgconf", "--homedir", home, "--list-options", "gpg-agent").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return output
+	}
+	if gpgConfOptionEnabled(list(""), "ignore-cache-for-signing") {
+		t.Fatal("empty GNUPGHOME reported the option as enabled")
+	}
+	if !gpgConfOptionEnabled(list("ignore-cache-for-signing\n"), "ignore-cache-for-signing") {
+		t.Fatal("configured option was not reported as enabled")
 	}
 }

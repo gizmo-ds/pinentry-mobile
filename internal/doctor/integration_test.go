@@ -30,7 +30,7 @@ func TestFullIsolatedReport(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ipcServer, err := ipc.Listen(socket, "", "test", "mobile", ipc.NewManager(time.Second), ipc.WithDeviceCount(func() int { return 1 }))
+	ipcServer, err := ipc.Listen(socket, "", "test", ipc.NewManager(time.Second), ipc.WithDeviceCount(func() int { return 1 }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,20 +44,22 @@ func TestFullIsolatedReport(t *testing.T) {
 	}))
 	defer public.Close()
 	publicURL := strings.Replace(public.URL, "127.0.0.1", "example.com", 1)
-	configPath := filepath.Join(dir, "config.toml")
-	contents := fmt.Sprintf(`[server]
+	daemonPath := filepath.Join(dir, "daemon.toml")
+	daemonContents := fmt.Sprintf(`[server]
 socket_path = %q
 rp_id = "example.com"
 rp_origins = [%q]
 public_base_url = %q
 [storage]
 devices_file = %q
-[routing]
-mode = "mobile"
 [notifier]
 provider = "ntfy"
 `, socket, publicURL, publicURL, devicesPath)
-	if err := os.WriteFile(configPath, []byte(contents), 0o600); err != nil {
+	if err := os.WriteFile(daemonPath, []byte(daemonContents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clientPath := filepath.Join(dir, "client.toml")
+	if err := os.WriteFile(clientPath, []byte(fmt.Sprintf("[ipc]\nsocket_path = %q\n[routing]\nmode = \"mobile\"\n", socket)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -107,12 +109,12 @@ provider = "ntfy"
 	}
 	publicClient.Transport = transport
 	report := Run(context.Background(), Options{
-		ConfigPath: configPath, HTTPClient: publicClient, Notifier: push, TestNotify: true,
+		ClientConfigPath: clientPath, DaemonConfigPath: daemonPath, HTTPClient: publicClient, Notifier: push, TestNotify: true,
 	})
 	if report.Failed() || len(report.Checks) != 6 {
 		t.Fatalf("full report = %+v", report)
 	}
-	for i, name := range []string{"配置、权限与设备", "Daemon 与 UDS", "GPG 链路与签名缓存", "SSH 与 ssh-add -c", "Fedora 分流预演", "入口与推送"} {
+	for i, name := range []string{"Config & Privilege Separation", "Daemon & UDS", "GPG & Signing Cache", "SSH & ssh-add -c", "Desktop Routing Preview", "Public Endpoint & Notifications"} {
 		if report.Checks[i].Name != name {
 			t.Fatalf("check %d = %q, want %q", i, report.Checks[i].Name, name)
 		}

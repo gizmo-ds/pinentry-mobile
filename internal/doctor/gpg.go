@@ -1,7 +1,6 @@
 package doctor
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -12,12 +11,14 @@ import (
 	"time"
 )
 
+const gpgCheck = "GPG & Signing Cache"
+
 func (r *runner) checkGPG(ctx context.Context) {
 	home := os.Getenv("GNUPGHOME")
 	if home == "" {
 		base, err := os.UserHomeDir()
 		if err != nil {
-			r.add("GPG 链路与签名缓存", Fail, err.Error(), "设置 GNUPGHOME")
+			r.add(gpgCheck, Fail, err.Error(), "Set GNUPGHOME")
 			return
 		}
 		home = filepath.Join(base, ".gnupg")
@@ -25,7 +26,7 @@ func (r *runner) checkGPG(ctx context.Context) {
 	path := filepath.Join(home, "gpg-agent.conf")
 	data, err := os.ReadFile(path)
 	if err != nil {
-		r.add("GPG 链路与签名缓存", Fail, fmt.Sprintf("读取 %s 失败: %v", path, err), "配置 pinentry-program 与 ignore-cache-for-signing")
+		r.add(gpgCheck, Fail, fmt.Sprintf("failed to read %s: %v", path, err), "Configure pinentry-program and ignore-cache-for-signing")
 		return
 	}
 	var pinentry string
@@ -43,22 +44,22 @@ func (r *runner) checkGPG(ctx context.Context) {
 		}
 	}
 	if pinentry == "" || !ignoreCache {
-		r.add("GPG 链路与签名缓存", Fail, "缺少 pinentry-program 或 ignore-cache-for-signing", "编辑 "+path+" 后执行 gpgconf --kill gpg-agent")
+		r.add(gpgCheck, Fail, "missing pinentry-program or ignore-cache-for-signing", "Edit "+path+" then run: gpgconf --kill gpg-agent")
 		return
 	}
 	executable, _ := os.Executable()
 	expected, expectedErr := filepath.EvalSymlinks(executable)
 	actual, actualErr := filepath.EvalSymlinks(pinentry)
 	if expectedErr != nil || actualErr != nil || expected != actual {
-		r.add("GPG 链路与签名缓存", Fail, "pinentry-program 未指向当前 pinentry-mobile: "+pinentry, "将 pinentry-program 改为 "+executable)
+		r.add(gpgCheck, Fail, "pinentry-program does not point to this binary: "+pinentry, "Set pinentry-program to "+executable)
 		return
 	}
 	env := append(os.Environ(), "GNUPGHOME="+home, "LC_ALL=C")
 	options := exec.CommandContext(ctx, "gpgconf", "--homedir", home, "--list-options", "gpg-agent")
 	options.Env = env
 	output, err := options.Output()
-	if err != nil || !bytes.Contains(output, []byte("ignore-cache-for-signing")) {
-		r.add("GPG 链路与签名缓存", Fail, "运行中的 GPG 不支持 ignore-cache-for-signing", "升级 GnuPG 并重启 gpg-agent")
+	if err != nil || !gpgConfOptionEnabled(output, "ignore-cache-for-signing") {
+		r.add(gpgCheck, Fail, "gpgconf reports ignore-cache-for-signing is not enabled", "Ensure gpg-agent.conf contains ignore-cache-for-signing, then run: gpgconf --kill gpg-agent")
 		return
 	}
 	pidOutput := exec.CommandContext(ctx, "gpg-connect-agent", "--no-autostart", "GETINFO pid", "/bye")
@@ -66,14 +67,26 @@ func (r *runner) checkGPG(ctx context.Context) {
 	pidData, err := pidOutput.Output()
 	pid, pidErr := parseAgentPID(pidData)
 	if err != nil || pidErr != nil {
-		r.add("GPG 链路与签名缓存", Fail, "无法取得运行中的 gpg-agent PID", "GNUPGHOME="+home+" gpgconf --kill gpg-agent")
+		r.add(gpgCheck, Fail, "unable to get running gpg-agent PID", "GNUPGHOME="+home+" gpgconf --kill gpg-agent")
 		return
 	}
 	if !processStartedAfterConfig(pid, path) {
-		r.add("GPG 链路与签名缓存", Fail, fmt.Sprintf("gpg-agent PID %d 可能早于配置修改", pid), "GNUPGHOME="+home+" gpgconf --kill gpg-agent")
+		r.add(gpgCheck, Fail, fmt.Sprintf("gpg-agent PID %d started before gpg-agent.conf was modified", pid), "GNUPGHOME="+home+" gpgconf --kill gpg-agent")
 		return
 	}
-	r.add("GPG 链路与签名缓存", Pass, fmt.Sprintf("pinentry=%s；ignore-cache-for-signing 已配置；agent PID %d 在配置修改后启动", pinentry, pid), "")
+	r.add(gpgCheck, Pass, fmt.Sprintf("pinentry=%s; ignore-cache-for-signing enabled; agent PID %d started after config update", pinentry, pid), "")
+}
+
+// gpgConfOptionEnabled reads the "current value" field (index 9) of a
+// `gpgconf --list-options` line; the option name alone is always listed.
+func gpgConfOptionEnabled(output []byte, name string) bool {
+	for _, line := range strings.Split(string(output), "\n") {
+		fields := strings.Split(line, ":")
+		if len(fields) > 9 && fields[0] == name {
+			return fields[9] != "" && fields[9] != "0"
+		}
+	}
+	return false
 }
 
 func parseAgentPID(data []byte) (int, error) {
