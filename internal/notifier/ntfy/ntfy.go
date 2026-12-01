@@ -39,11 +39,17 @@ func (n *Notifier) Send(ctx context.Context, event notifier.Event) error {
 		return errors.New("ntfy server, topic, and approval URL are required")
 	}
 	endpoint := strings.TrimRight(n.config.Server, "/") + "/" + url.PathEscape(n.config.Topic)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader("Pinentry approval is waiting. Open the link on your phone."))
+	body := "Pinentry approval is waiting. Open the link on your phone."
+	title := "Pinentry Approval Required"
+	if event.Test {
+		body = "Pinentry Mobile diagnostic test."
+		title = "Pinentry Mobile Test"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(body))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Title", "Pinentry Approval Required")
+	req.Header.Set("Title", title)
 	req.Header.Set("Priority", "high")
 	req.Header.Set("Tags", "lock")
 	req.Header.Set("Click", event.ApproveURL)

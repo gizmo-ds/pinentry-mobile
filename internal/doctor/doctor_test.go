@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gizmo-ds/pinentry-mobile/internal/config"
 	"github.com/gizmo-ds/pinentry-mobile/internal/ipc"
 	"github.com/gizmo-ds/pinentry-mobile/internal/store"
 )
@@ -43,7 +44,10 @@ devices_file = %q
 	if err := os.WriteFile(configPath, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	report := Run(context.Background(), Options{ConfigPath: configPath})
+	r := runner{opts: Options{ConfigPath: configPath}, cfg: config.Default()}
+	r.checkConfig()
+	r.checkDaemon(context.Background())
+	report := r.report
 	if report.Failed() || len(report.Checks) != 2 || report.Checks[0].Status != Pass || report.Checks[1].Status != Pass {
 		t.Fatalf("report = %+v", report)
 	}

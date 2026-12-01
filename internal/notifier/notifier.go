@@ -6,6 +6,7 @@ type Event struct {
 	RequestID  string
 	ApproveURL string
 	ExpiresIn  int
+	Test       bool
 }
 
 type Notifier interface {

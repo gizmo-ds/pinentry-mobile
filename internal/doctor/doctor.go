@@ -61,6 +61,10 @@ func Run(ctx context.Context, opts Options) Report {
 	}
 	r.checkConfig()
 	r.checkDaemon(ctx)
+	r.checkGPG(ctx)
+	r.checkSSH(ctx)
+	r.checkRouting(ctx)
+	r.checkEndpoint(ctx)
 	return r.report
 }
 
