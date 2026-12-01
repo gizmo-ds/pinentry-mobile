@@ -59,6 +59,32 @@ func TestUnixSocketSessionRoundTrip(t *testing.T) {
 	}
 }
 
+func TestPairAndDeviceCountOverUnixSocket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daemon.sock")
+	openedName := ""
+	server, err := Listen(path, "", "test", "mobile", NewManager(time.Second),
+		WithDeviceCount(func() int { return 2 }),
+		WithPairOpener(func(name string) (PairTicket, error) {
+			openedName = name
+			return PairTicket{PairID: "pair-a", URL: "https://pin.example.com/pair?id=pair-a#secret"}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go server.Serve()
+	defer server.Close()
+	client := NewClient(path)
+	health, err := client.Health(context.Background())
+	if err != nil || health.DeviceCount != 2 {
+		t.Fatalf("health = %+v, %v", health, err)
+	}
+	ticket, err := client.OpenPair(context.Background(), "Test Phone")
+	if err != nil || ticket.PairID != "pair-a" || openedName != "Test Phone" {
+		t.Fatalf("pair ticket = %+v, name = %q, %v", ticket, openedName, err)
+	}
+}
+
 func TestListenReplacesOnlyStaleSocket(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.sock")
 	listener, err := net.Listen("unix", path)

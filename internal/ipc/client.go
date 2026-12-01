@@ -31,6 +31,12 @@ func (c *Client) Health(ctx context.Context) (Health, error) {
 	return health, err
 }
 
+func (c *Client) OpenPair(ctx context.Context, name string) (PairTicket, error) {
+	var ticket PairTicket
+	err := c.do(ctx, http.MethodPost, "/ipc/pair", PairRequest{Name: name}, &ticket)
+	return ticket, err
+}
+
 func (c *Client) CreateSession(ctx context.Context, req CreateRequest) (Session, error) {
 	var session Session
 	err := c.do(ctx, http.MethodPost, "/ipc/sessions", req, &session)

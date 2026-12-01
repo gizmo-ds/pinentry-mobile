@@ -17,13 +17,15 @@ import (
 )
 
 type Server struct {
-	socketPath string
-	listener   net.Listener
-	http       *http.Server
-	closeOnce  sync.Once
+	socketPath  string
+	listener    net.Listener
+	http        *http.Server
+	closeOnce   sync.Once
+	deviceCount func() int
+	openPair    func(string) (PairTicket, error)
 }
 
-func Listen(socketPath, socketGroup, version, routingMode string, manager *Manager) (*Server, error) {
+func Listen(socketPath, socketGroup, version, routingMode string, manager *Manager, options ...ServerOption) (*Server, error) {
 	if err := prepareSocket(socketPath); err != nil {
 		return nil, err
 	}
@@ -61,9 +63,36 @@ func Listen(socketPath, socketGroup, version, routingMode string, manager *Manag
 	}
 
 	s := &Server{socketPath: socketPath, listener: peerListener{Listener: listener}}
+	for _, option := range options {
+		option(s)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ipc/health", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, Health{Version: version, Running: true, RoutingMode: routingMode})
+		health := Health{Version: version, Running: true, RoutingMode: routingMode}
+		if s.deviceCount != nil {
+			health.DeviceCount = s.deviceCount()
+		}
+		writeJSON(w, http.StatusOK, health)
+	})
+	mux.HandleFunc("POST /ipc/pair", func(w http.ResponseWriter, r *http.Request) {
+		if s.openPair == nil {
+			http.NotFound(w, r)
+			return
+		}
+		var req PairRequest
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		if req.Name == "" {
+			writeError(w, http.StatusBadRequest, errors.New("device name is required"))
+			return
+		}
+		ticket, err := s.openPair(req.Name)
+		if err != nil {
+			writeError(w, http.StatusConflict, errors.New("pairing window unavailable"))
+			return
+		}
+		writeJSON(w, http.StatusCreated, ticket)
 	})
 	mux.HandleFunc("POST /ipc/sessions", func(w http.ResponseWriter, r *http.Request) {
 		var req CreateRequest

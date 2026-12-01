@@ -59,6 +59,16 @@ type Health struct {
 	RoutingMode string `json:"routing_mode"`
 }
 
+type PairRequest struct {
+	Name string `json:"name"`
+}
+
+type PairTicket struct {
+	PairID    string    `json:"pair_id"`
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 const (
 	StatusApproved = "approved"
 	StatusRejected = "rejected"
