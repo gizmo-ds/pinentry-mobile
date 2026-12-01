@@ -70,7 +70,7 @@ func TestDaemonAndPinentryOverUDS(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	input := strings.NewReader("GETPIN\nBYE\n")
-	if err := runPinentry(context.Background(), []string{"--config", path}, input, &stdout, &stderr); err != nil {
+	if err := runPinentry(context.Background(), []string{"--config", path, "--display", ":0"}, input, &stdout, &stderr); err != nil {
 		t.Fatal(err)
 	}
 	want := "OK Pleased to meet you\nERR 83886179 Operation cancelled\nOK closing connection\n"

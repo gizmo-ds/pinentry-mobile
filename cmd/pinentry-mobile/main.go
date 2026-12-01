@@ -191,7 +191,7 @@ func runDaemon(ctx context.Context, args []string, stderr io.Writer) error {
 }
 
 func runPinentry(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	opts, rest, err := parseCommon("pinentry", args, stderr)
+	opts, rest, err := parsePinentry(args, stderr)
 	if err != nil {
 		return err
 	}
@@ -244,6 +244,22 @@ func parseCommon(name string, args []string, stderr io.Writer) (commonOptions, [
 	flags.SetOutput(stderr)
 	flags.StringVar(&opts.configPath, "config", "", "path to config.toml")
 	flags.StringVar(&opts.socketPath, "socket", "", "path to daemon Unix socket")
+	if err := flags.Parse(args); err != nil {
+		return opts, nil, err
+	}
+	return opts, flags.Args(), nil
+}
+
+func parsePinentry(args []string, stderr io.Writer) (commonOptions, []string, error) {
+	var opts commonOptions
+	var ignored string
+	flags := flag.NewFlagSet("pinentry", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.StringVar(&opts.configPath, "config", "", "path to config.toml")
+	flags.StringVar(&opts.socketPath, "socket", "", "path to daemon Unix socket")
+	for _, name := range []string{"display", "ttyname", "ttytype", "lc-ctype", "lc-messages", "owner"} {
+		flags.StringVar(&ignored, name, "", "standard pinentry option")
+	}
 	if err := flags.Parse(args); err != nil {
 		return opts, nil, err
 	}
