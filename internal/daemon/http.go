@@ -12,6 +12,7 @@ import (
 	"github.com/gizmo-ds/pinentry-mobile/internal/auth"
 	pmcrypto "github.com/gizmo-ds/pinentry-mobile/internal/crypto"
 	"github.com/gizmo-ds/pinentry-mobile/internal/ipc"
+	"github.com/gizmo-ds/pinentry-mobile/web"
 )
 
 type pairBeginRequest struct {
@@ -58,8 +59,8 @@ func (s *Service) pairPage(w http.ResponseWriter, r *http.Request) {
 	}
 	boot, _ := json.Marshal(map[string]string{"pair_id": pairID})
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'")
-	fmt.Fprintf(w, "<!doctype html><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>Pinentry Mobile Pairing</title><script id=boot type=application/json>%s</script>", boot)
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'")
+	io.WriteString(w, web.Pair(boot))
 }
 
 func (s *Service) pairBegin(w http.ResponseWriter, r *http.Request) {
