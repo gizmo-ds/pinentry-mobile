@@ -64,6 +64,10 @@ func (s *Service) pairPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) pairBegin(w http.ResponseWriter, r *http.Request) {
+	if !s.pairs.HasActive() {
+		http.NotFound(w, r)
+		return
+	}
 	var input pairBeginRequest
 	if !decodeJSON(w, r, &input) {
 		return
@@ -90,6 +94,10 @@ func (s *Service) pairBegin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) pairFinish(w http.ResponseWriter, r *http.Request) {
+	if !s.pairs.HasActive() {
+		http.NotFound(w, r)
+		return
+	}
 	var input pairFinishRequest
 	if !decodeJSON(w, r, &input) {
 		return
@@ -171,6 +179,10 @@ func (s *Service) requestReject(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) requestStatus(w http.ResponseWriter, r *http.Request) {
 	result, err := s.status(r.PathValue("id"), viewToken(r))
+	if errors.Is(err, ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "invalid or expired view token")
 		return
@@ -209,8 +221,6 @@ func (s *Service) limited(next http.HandlerFunc) http.HandlerFunc {
 		next(recorder, r)
 		if recorder.status >= 400 && recorder.status < 500 && recorder.status != http.StatusTooManyRequests {
 			s.limiter.fail(key)
-		} else if recorder.status < 400 {
-			s.limiter.reset(key)
 		}
 	}
 }
@@ -229,12 +239,25 @@ func (w *statusWriter) Write(data []byte) (int, error) {
 	return w.ResponseWriter.Write(data)
 }
 
+// clientIP attributes a request to a client. Proxy headers are trusted only when
+// the TCP peer is loopback, i.e. a local tunnel daemon such as cloudflared.
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil {
-		return host
+	if err != nil {
+		host = r.RemoteAddr
 	}
-	return r.RemoteAddr
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if forwarded := net.ParseIP(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); forwarded != nil {
+			return forwarded.String()
+		}
+		parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			if forwarded := net.ParseIP(strings.TrimSpace(parts[i])); forwarded != nil {
+				return forwarded.String()
+			}
+		}
+	}
+	return host
 }
 
 func viewToken(r *http.Request) string {

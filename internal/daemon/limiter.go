@@ -30,12 +30,6 @@ func (l *failureLimiter) fail(key string) {
 	l.failures[key] = append(pruneFailures(l.failures[key], now), now)
 }
 
-func (l *failureLimiter) reset(key string) {
-	l.mu.Lock()
-	delete(l.failures, key)
-	l.mu.Unlock()
-}
-
 func pruneFailures(failures []time.Time, now time.Time) []time.Time {
 	cutoff := now.Add(-time.Minute)
 	first := 0

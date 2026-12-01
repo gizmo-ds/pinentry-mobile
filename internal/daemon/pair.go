@@ -105,6 +105,13 @@ func (m *PairManager) Active(pairID string) bool {
 	return m.pair != nil && m.pair.ID == pairID && time.Now().Before(m.expiresAt)
 }
 
+// HasActive reports whether a pairing window is currently open.
+func (m *PairManager) HasActive() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pair != nil && time.Now().Before(m.expiresAt)
+}
+
 func (m *PairManager) Begin(pairID string, credentialID []byte) (PairBegin, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

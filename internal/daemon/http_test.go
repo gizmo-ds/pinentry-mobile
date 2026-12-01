@@ -79,7 +79,7 @@ func TestPairHTTPAndPRFResultsRejection(t *testing.T) {
 }
 
 func TestEncryptedApprovalConcurrencyAndRetry(t *testing.T) {
-	daemon := newTestDaemon(t, 2*time.Second, 10)
+	daemon := newTestDaemon(t, 2*time.Second, 1000)
 	pairThroughHTTP(t, daemon)
 	devices, _ := daemon.devices.List()
 	deviceID := devices[0].DeviceID
@@ -430,4 +430,144 @@ func concurrentSubmits(target string, body []byte, token string, count int) []in
 		result = append(result, status)
 	}
 	return result
+}
+
+func TestClosedPairingRoutesReturn404EvenForMalformedBodies(t *testing.T) {
+	daemon := newTestDaemon(t, time.Second, 10)
+	for _, path := range []string{"/api/pair/begin", "/api/pair/finish"} {
+		status, _ := request(t, http.MethodPost, daemon.server.URL+path, []byte("{not json"), "")
+		if status != http.StatusNotFound {
+			t.Fatalf("%s status = %d, want 404", path, status)
+		}
+	}
+}
+
+func TestUnknownRequestIDsReturn404WithoutAllocatingState(t *testing.T) {
+	daemon := newTestDaemon(t, time.Second, 100)
+	base := daemon.server.URL + "/api/req/unknown-id"
+	for _, tc := range []struct {
+		method, path string
+		body         []byte
+	}{
+		{http.MethodPost, "/submit", []byte(`{"attempt_no":1,"encrypted_payload":{"iv":"AA","ciphertext":"AA"}}`)},
+		{http.MethodPost, "/reject", []byte(`{"attempt_no":1}`)},
+		{http.MethodGet, "/status", nil},
+	} {
+		status, _ := request(t, tc.method, base+tc.path, tc.body, "token")
+		if status != http.StatusNotFound {
+			t.Fatalf("%s status = %d, want 404", tc.path, status)
+		}
+	}
+	daemon.service.mu.Lock()
+	defer daemon.service.mu.Unlock()
+	if len(daemon.service.requests) != 0 {
+		t.Fatalf("unknown IDs created %d request states", len(daemon.service.requests))
+	}
+}
+
+func TestRetryKeepsViewTokenUsableAfterOriginalDeadline(t *testing.T) {
+	daemon := newTestDaemon(t, 400*time.Millisecond, 10)
+	pairThroughHTTP(t, daemon)
+	devices, _ := daemon.devices.List()
+	deviceID := devices[0].DeviceID
+	session, err := daemon.service.sessions.Create(ipc.CreateRequest{Type: "gpg", Mode: "pin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, boot := getBoot(t, daemon, session.ID)
+	authenticated, _ := authenticateRequest(t, daemon, session.ID, boot)
+	time.Sleep(300 * time.Millisecond)
+	first := encryptedApproval(t, daemon, session.ID, deviceID, 1, `{"pin":"wrong"}`)
+	if status, body := request(t, http.MethodPost, daemon.server.URL+"/api/req/"+session.ID+"/submit", first, authenticated.ViewToken); status != http.StatusOK {
+		t.Fatalf("first submit = %d: %s", status, body)
+	}
+	if _, err := daemon.service.sessions.Retry(session.ID, 1, "Bad passphrase"); err != nil {
+		t.Fatal(err)
+	}
+	// Past the first attempt's original deadline (400 ms + grace not yet consumed by retry).
+	time.Sleep(200 * time.Millisecond)
+	second := encryptedApproval(t, daemon, session.ID, deviceID, 2, `{"pin":"right"}`)
+	if status, body := request(t, http.MethodPost, daemon.server.URL+"/api/req/"+session.ID+"/submit", second, authenticated.ViewToken); status != http.StatusOK {
+		t.Fatalf("retry submit = %d: %s", status, body)
+	}
+}
+
+func TestFailedOutcomeAndTokenDestroyedAfterFinalStatus(t *testing.T) {
+	daemon := newTestDaemon(t, 2*time.Second, 10)
+	pairThroughHTTP(t, daemon)
+	session, _ := daemon.service.sessions.CreateForUID(0, ipc.CreateRequest{Type: "gpg", Mode: "pin"})
+	_, boot := getBoot(t, daemon, session.ID)
+	authenticated, _ := authenticateRequest(t, daemon, session.ID, boot)
+	if err := daemon.service.sessions.CloseForUID(0, session.ID, "failed", "Bad passphrase"); err != nil {
+		t.Fatal(err)
+	}
+	status, body := request(t, http.MethodGet, daemon.server.URL+"/api/req/"+session.ID+"/status", nil, authenticated.ViewToken)
+	if status != http.StatusOK || !strings.Contains(string(body), `"failed"`) || !strings.Contains(string(body), "Bad passphrase") {
+		t.Fatalf("final status = %d: %s", status, body)
+	}
+	if status, _ = request(t, http.MethodGet, daemon.server.URL+"/api/req/"+session.ID+"/status", nil, authenticated.ViewToken); status != http.StatusUnauthorized {
+		t.Fatalf("token reuse status = %d, want 401", status)
+	}
+}
+
+func TestRateLimitNotResetBySuccessAndHonorsLoopbackProxyHeaders(t *testing.T) {
+	daemon := newTestDaemon(t, time.Second, 2)
+	post := func(ip string) int {
+		req, _ := http.NewRequest(http.MethodPost, daemon.server.URL+"/api/pair/begin", strings.NewReader(`{"pair_id":"x"}`))
+		req.Header.Set("CF-Connecting-IP", ip)
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		return response.StatusCode
+	}
+	post("198.51.100.1")
+	post("198.51.100.1")
+	if status := post("198.51.100.1"); status != http.StatusTooManyRequests {
+		t.Fatalf("third request = %d, want 429", status)
+	}
+	if status := post("198.51.100.2"); status != http.StatusNotFound {
+		t.Fatalf("other client = %d, want 404", status)
+	}
+	// A successful request must not clear the first client's failure count.
+	if status, _ := request(t, http.MethodGet, daemon.server.URL+"/healthz", nil, ""); status != http.StatusOK {
+		t.Fatal("healthz failed")
+	}
+	if status := post("198.51.100.1"); status != http.StatusTooManyRequests {
+		t.Fatalf("after success = %d, want 429", status)
+	}
+}
+
+func TestClientIPIgnoresProxyHeadersFromRemotePeers(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "203.0.113.9:4000"
+	req.Header.Set("CF-Connecting-IP", "198.51.100.1")
+	if got := clientIP(req); got != "203.0.113.9" {
+		t.Fatalf("remote peer IP = %q", got)
+	}
+	req.RemoteAddr = "127.0.0.1:4000"
+	req.Header.Del("CF-Connecting-IP")
+	req.Header.Set("X-Forwarded-For", "10.0.0.1, 198.51.100.7")
+	if got := clientIP(req); got != "198.51.100.7" {
+		t.Fatalf("loopback XFF IP = %q", got)
+	}
+}
+
+func TestDecodeJSONStringBytes(t *testing.T) {
+	for raw, want := range map[string]string{
+		`"abc"`:                "abc",
+		`"a\"b\\c\/d"`:         `a"b\c/d`,
+		`"line\nrow\t"`:        "line\nrow\t",
+		`"\u00e9\ud83d\ude00"`: "é😀",
+		`null`:                 "",
+	} {
+		got, err := decodeJSONStringBytes([]byte(raw))
+		if err != nil || string(got) != want {
+			t.Fatalf("decode %s = %q, %v; want %q", raw, got, err, want)
+		}
+	}
+	if _, err := decodeJSONStringBytes([]byte(`"bad\q"`)); err == nil {
+		t.Fatal("expected bad escape to fail")
+	}
 }
