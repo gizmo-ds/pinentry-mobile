@@ -19,18 +19,30 @@ const (
 
 type Config struct {
 	Server   Server   `toml:"server"`
+	Storage  Storage  `toml:"storage"`
 	Security Security `toml:"security"`
 	Routing  Routing  `toml:"routing"`
 }
 
 type Server struct {
-	Listen      string `toml:"listen"`
-	SocketPath  string `toml:"socket_path"`
-	SocketGroup string `toml:"socket_group"`
+	Listen        string   `toml:"listen"`
+	SocketPath    string   `toml:"socket_path"`
+	SocketGroup   string   `toml:"socket_group"`
+	RPID          string   `toml:"rp_id"`
+	RPOrigins     []string `toml:"rp_origins"`
+	PublicBaseURL string   `toml:"public_base_url"`
+	RPName        string   `toml:"rp_name"`
+}
+
+type Storage struct {
+	DevicesFile string `toml:"devices_file"`
 }
 
 type Security struct {
-	RequestTimeoutSec int `toml:"request_timeout_sec"`
+	RequirePRF            bool `toml:"require_prf"`
+	RequestTimeoutSec     int  `toml:"request_timeout_sec"`
+	PairTimeoutSec        int  `toml:"pair_timeout_sec"`
+	MaxAuthFailuresPerMin int  `toml:"max_auth_failures_per_min"`
 }
 
 type Routing struct {
@@ -41,8 +53,13 @@ type Routing struct {
 
 func Default() Config {
 	return Config{
-		Server:   Server{Listen: "127.0.0.1:18443"},
-		Security: Security{RequestTimeoutSec: 90},
+		Server: Server{Listen: "127.0.0.1:18443", RPName: "Pinentry Mobile"},
+		Security: Security{
+			RequirePRF:            true,
+			RequestTimeoutSec:     90,
+			PairTimeoutSec:        120,
+			MaxAuthFailuresPerMin: 10,
+		},
 		Routing: Routing{
 			Mode:          "auto",
 			LocalPinentry: "/usr/bin/pinentry-gnome3",
@@ -95,8 +112,17 @@ func (c *Config) applyDefaults() {
 	if c.Server.Listen == "" {
 		c.Server.Listen = defaults.Server.Listen
 	}
+	if c.Server.RPName == "" {
+		c.Server.RPName = defaults.Server.RPName
+	}
 	if c.Security.RequestTimeoutSec == 0 {
 		c.Security.RequestTimeoutSec = defaults.Security.RequestTimeoutSec
+	}
+	if c.Security.PairTimeoutSec == 0 {
+		c.Security.PairTimeoutSec = defaults.Security.PairTimeoutSec
+	}
+	if c.Security.MaxAuthFailuresPerMin == 0 {
+		c.Security.MaxAuthFailuresPerMin = defaults.Security.MaxAuthFailuresPerMin
 	}
 	if c.Routing.Mode == "" {
 		c.Routing.Mode = defaults.Routing.Mode
@@ -115,11 +141,17 @@ func (c Config) validate() error {
 	default:
 		return fmt.Errorf("routing.mode must be auto, mobile, or local")
 	}
-	if c.Security.RequestTimeoutSec < 1 {
-		return errors.New("security.request_timeout_sec must be positive")
+	if c.Security.RequestTimeoutSec < 1 || c.Security.PairTimeoutSec < 1 {
+		return errors.New("security timeouts must be positive")
+	}
+	if c.Security.MaxAuthFailuresPerMin < 1 {
+		return errors.New("security.max_auth_failures_per_min must be positive")
 	}
 	if c.Server.SocketPath != "" && !filepath.IsAbs(c.Server.SocketPath) {
 		return errors.New("server.socket_path must be absolute")
+	}
+	if c.Storage.DevicesFile != "" && !filepath.IsAbs(c.Storage.DevicesFile) {
+		return errors.New("storage.devices_file must be absolute")
 	}
 	return nil
 }

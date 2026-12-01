@@ -39,7 +39,7 @@ func TestLoadMissingUserConfigUsesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Routing.Mode != "auto" || cfg.Security.RequestTimeoutSec != 90 {
+	if cfg.Routing.Mode != "auto" || cfg.Security.RequestTimeoutSec != 90 || !cfg.Security.RequirePRF || cfg.Security.PairTimeoutSec != 120 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 }
