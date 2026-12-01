@@ -73,7 +73,7 @@ func execute(ctx context.Context, argv0 string, args []string, stdin io.Reader, 
 	case "pair":
 		err = runPair(ctx, args, stdout, stderr)
 	case "devices":
-		err = runDevices(args, stdout, stderr)
+		err = runDevices(ctx, args, stdout, stderr)
 	case "doctor":
 		err = runDoctor(ctx, args, stdout, stderr)
 	}
@@ -95,11 +95,11 @@ func runDaemon(ctx context.Context, args []string, stderr io.Writer) error {
 	if len(rest) != 0 {
 		return errors.New("daemon takes no positional arguments")
 	}
-	cfg, sourcePath, err := config.Load(opts.configPath)
+	cfg, sourcePath, err := config.LoadDaemon(opts.configPath)
 	if err != nil {
 		return err
 	}
-	socketPath, err := config.ResolveSocketPath(opts.socketPath, cfg.Server.SocketPath, sourcePath)
+	socketPath, err := config.ResolveDaemonSocketPath(opts.socketPath, cfg.Server.SocketPath, sourcePath)
 	if err != nil {
 		return err
 	}
@@ -125,7 +125,10 @@ func runDaemon(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	baseURL := strings.TrimRight(cfg.Server.PublicBaseURL, "/")
 	options := []ipc.ServerOption{
+		ipc.WithAllowedClientUIDs(cfg.Server.AllowedClientUIDs),
+		ipc.WithHealthMetadata(baseURL, push != nil),
 		ipc.WithDeviceCount(func() int {
 			list, err := devices.List()
 			if err != nil {
@@ -133,6 +136,14 @@ func runDaemon(ctx context.Context, args []string, stderr io.Writer) error {
 			}
 			return len(list)
 		}),
+		ipc.WithDeviceManager(func() ([]ipc.DeviceSummary, error) {
+			list, err := devices.List()
+			summaries := make([]ipc.DeviceSummary, 0, len(list))
+			for _, device := range list {
+				summaries = append(summaries, ipc.DeviceSummary{DeviceID: device.DeviceID, Name: device.Name, CreatedAt: device.CreatedAt})
+			}
+			return summaries, err
+		}, devices.Revoke),
 		ipc.WithPairOpener(func(name string) (ipc.PairTicket, error) {
 			ticket, err := pairs.Open(name)
 			return ipc.PairTicket{PairID: ticket.PairID, URL: ticket.URL, ExpiresAt: ticket.ExpiresAt}, err
@@ -143,15 +154,19 @@ func runDaemon(ctx context.Context, args []string, stderr io.Writer) error {
 			fmt.Fprintf(stderr, "notification failed: %v\n", err)
 		})
 		defer async.Close()
-		options = append(options, ipc.WithSessionCreated(func(session ipc.Session) {
-			async.Notify(notifier.Event{
-				RequestID:  session.ID,
-				ApproveURL: strings.TrimRight(cfg.Server.PublicBaseURL, "/") + "/r/" + session.ID,
-				ExpiresIn:  int(requestTimeout.Seconds()),
-			})
-		}))
+		options = append(options,
+			ipc.WithTestNotifier(func(ctx context.Context) error {
+				return push.Send(ctx, notifier.Event{RequestID: "doctor-test", ApproveURL: baseURL + "/healthz", Test: true})
+			}),
+			ipc.WithSessionCreated(func(session ipc.Session) {
+				async.Notify(notifier.Event{
+					RequestID:  session.ID,
+					ApproveURL: baseURL + "/r/" + session.ID,
+					ExpiresIn:  int(requestTimeout.Seconds()),
+				})
+			}))
 	}
-	server, err := ipc.Listen(socketPath, cfg.Server.SocketGroup, version, cfg.Routing.Mode, manager, options...)
+	server, err := ipc.Listen(socketPath, cfg.Server.SocketGroup, version, manager, options...)
 	if err != nil {
 		return err
 	}
@@ -200,38 +215,48 @@ func runPinentry(ctx context.Context, args []string, stdin io.Reader, stdout, st
 	if len(rest) != 0 {
 		return errors.New("pinentry takes no positional arguments")
 	}
-	cfg, sourcePath, err := config.Load(opts.configPath)
+	cfg, sourcePath, err := config.LoadClient(opts.configPath)
 	if err != nil {
 		return err
 	}
-	if !desktop.UseMobile(ctx, cfg.Routing.Mode, os.Getenv) {
+	if cfg.Routing.Mode == "local" {
 		return execNative(cfg.Routing.LocalPinentry, nil)
 	}
-	socketPath, err := config.ResolveSocketPath(opts.socketPath, cfg.Server.SocketPath, sourcePath)
+	mobile := desktop.UseMobile(ctx, cfg.Routing.Mode, os.Getenv)
+	socketPath, err := config.ResolveClientSocketPath(opts.socketPath, cfg.IPC.SocketPath, sourcePath)
 	if err != nil {
-		return err
+		if mobile {
+			return err
+		}
+		return execNative(cfg.Routing.LocalPinentry, nil)
 	}
 	client := ipc.NewClient(socketPath)
 	defer client.CloseIdleConnections()
+	if !mobile {
+		// gpg-agent may have been started without the caller's FORCE/SSH variables, so the
+		// owner process is inspected once Assuan reveals it.
+		return pinentry.RunWithFallback(ctx, stdin, stdout, client, cfg.Routing.LocalPinentry)
+	}
 	return pinentry.Run(ctx, stdin, stdout, client)
 }
 
 func runAskpass(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if os.Getenv("SSH_ASKPASS_PROMPT") == "none" {
+		fmt.Fprintln(stderr, "pinentry-mobile: ignoring informational SSH askpass prompt (SSH_ASKPASS_PROMPT=none)")
 		return nil
 	}
 	opts, rest, err := parseCommon("askpass", args, stderr)
 	if err != nil {
 		return err
 	}
-	cfg, sourcePath, err := config.Load(opts.configPath)
+	cfg, sourcePath, err := config.LoadClient(opts.configPath)
 	if err != nil {
 		return err
 	}
 	if !desktop.UseMobile(ctx, cfg.Routing.Mode, os.Getenv) {
 		return execNative(cfg.Routing.LocalAskpass, rest)
 	}
-	socketPath, err := config.ResolveSocketPath(opts.socketPath, cfg.Server.SocketPath, sourcePath)
+	socketPath, err := config.ResolveClientSocketPath(opts.socketPath, cfg.IPC.SocketPath, sourcePath)
 	if err != nil {
 		return err
 	}
@@ -244,7 +269,7 @@ func parseCommon(name string, args []string, stderr io.Writer) (commonOptions, [
 	var opts commonOptions
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.StringVar(&opts.configPath, "config", "", "path to config.toml")
+	flags.StringVar(&opts.configPath, "config", "", "path to the role config (client.toml for shims, daemon.toml for daemon/pair/devices)")
 	flags.StringVar(&opts.socketPath, "socket", "", "path to daemon Unix socket")
 	if err := flags.Parse(args); err != nil {
 		return opts, nil, err
@@ -257,7 +282,7 @@ func parsePinentry(args []string, stderr io.Writer) (commonOptions, []string, er
 	var ignored string
 	flags := flag.NewFlagSet("pinentry", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.StringVar(&opts.configPath, "config", "", "path to config.toml")
+	flags.StringVar(&opts.configPath, "config", "", "path to the role config (client.toml for shims, daemon.toml for daemon/pair/devices)")
 	flags.StringVar(&opts.socketPath, "socket", "", "path to daemon Unix socket")
 	for _, name := range []string{"display", "ttyname", "ttytype", "lc-ctype", "lc-messages", "owner"} {
 		flags.StringVar(&ignored, name, "", "standard pinentry option")
