@@ -4,14 +4,17 @@ DESTDIR ?=
 GO ?= go
 BINARY := pinentry-mobile
 
-.PHONY: all build test install
+.PHONY: all generate build test install
 all: build
 
-build:
+generate:
+	$(GO) generate ./web
+
+build: generate
 	install -d bin
 	CGO_ENABLED=0 $(GO) build -trimpath -o bin/$(BINARY) ./cmd/pinentry-mobile
 
-test:
+test: generate
 	$(GO) test -race ./...
 
 install: build
