@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Approve · Pinentry Mobile</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M10 15v-4a6 6 0 0112 0v4h2v12H8V15zm3 0h6v-4a3 3 0 00-6 0z' fill='white'/%3E%3C/svg%3E">
+  <style>
+    [hidden] { display: none !important; }
+    body {
+      font: 16px system-ui, sans-serif;
+      max-width: 34em;
+      margin: 6vh auto;
+      padding: 0 18px;
+      color: #172033;
+    }
+    main, #approval {
+      display: grid;
+      gap: 16px;
+    }
+    h1 {
+      font-size: 25px;
+      margin: 0;
+    }
+    #details {
+      display: grid;
+      gap: 8px;
+      padding: 14px;
+      background: #f1f5f9;
+      border-radius: 10px;
+      overflow-wrap: anywhere;
+    }
+    button, input {
+      min-height: 50px;
+      border-radius: 9px;
+      font-size: 17px;
+    }
+    button {
+      border: 0;
+      background: #2563eb;
+      color: white;
+      font-weight: 600;
+    }
+    button:disabled { opacity: .5; }
+    input {
+      padding: 0 12px;
+      border: 1px solid #94a3b8;
+      background: white;
+      min-width: 0;
+    }
+    #pinRow {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+    }
+    #toggle {
+      background: #e2e8f0;
+      color: #172033;
+      padding: 0 14px;
+    }
+    #reject { background: #dc2626; }
+    #status {
+      min-height: 3em;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    .error { color: #b91c1c; }
+    .ok { color: #15803d; }
+    progress { width: 100%; height: 8px; }
+    small { color: #475569; }
+  </style>
+</head>
+<body>
+  <main>
+    <section id="locked">
+      <h1>Mobile Approval</h1>
+      <p>Verify with your Passkey to view the operation details.</p>
+      <button id="auth">Verify Passkey</button>
+    </section>
+
+    <section id="approval" hidden>
+      <h1 id="title">Approve</h1>
+      <div id="details"></div>
+      <small id="created"></small>
+      <div id="pinSlot"></div>
+      <button id="submit">Submit</button>
+      <button id="reject">Reject</button>
+      <div>
+        <progress id="time"></progress>
+        <small id="count"></small>
+      </div>
+    </section>
+
+    <p id="status" role="status" aria-live="polite"></p>
+  </main>
+
+  <template id="pinTpl">
+    <div id="pinRow">
+      <input id="pin" type="password" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Passphrase">
+      <button id="toggle" type="button">Show</button>
+    </div>
+  </template>
+
+  <script id="boot" type="application/json">__PM_BOOT__</script>
+  <script>
+    (() => {
+      const byId = id => document.getElementById(id);
+      const enc = new TextEncoder();
+      const dec = new TextDecoder();
+      const boot = JSON.parse(byId('boot').textContent);
+      const status = byId('status');
+
+      let pin = null;
+      let reqType;
+      let kprf;
+      let token;
+      let device;
+      let attempt = 1;
+      let mode;
+      let busy = false;
+      let timer;
+      let expiry = Date.parse(boot.expires_at) || Date.now() + 90000;
+
+      const toBase64URL = buf => {
+        let bin = '';
+        for (const byte of new Uint8Array(buf)) {
+          bin += String.fromCharCode(byte);
+        }
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      };
+
+      const fromBase64URL = str => {
+        const padded = str.replace(/-/g, '+').replace(/_/g, '/');
+        const bin = atob(padded + '='.repeat((4 - padded.length % 4) % 4));
+        return Uint8Array.from(bin, ch => ch.charCodeAt(0));
+      };
+
+      const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+      async function postJSON(path, payload) {
+        const res = await fetch(path, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-View-Token': token || '',
+          },
+          body: JSON.stringify(payload),
+        });
+        const body = await res.json();
+        if (!res.ok) {
+          throw Error(body.error || 'Request failed');
+        }
+        return body;
+      }
+
+      // Explicitly strip prf.results so K_prf never leaves the browser.
+      function serializeAssertion(cred) {
+        const out = {
+          id: cred.id,
+          rawId: toBase64URL(cred.rawId),
+          type: cred.type,
+          response: {
+            clientDataJSON: toBase64URL(cred.response.clientDataJSON),
+            authenticatorData: toBase64URL(cred.response.authenticatorData),
+            signature: toBase64URL(cred.response.signature),
+          },
+          clientExtensionResults: {},
+        };
+        if (cred.response.userHandle) {
+          out.response.userHandle = toBase64URL(cred.response.userHandle);
+        }
+        return out;
+      }
+
+      async function deriveKey(info) {
+        const material = await crypto.subtle.importKey('raw', kprf, 'HKDF', false, ['deriveKey']);
+        return crypto.subtle.deriveKey(
+          { name: 'HKDF', hash: 'SHA-256', salt: enc.encode(boot.request_id), info: enc.encode(info) },
+          material,
+          { name: 'AES-GCM', length: 256 },
+          false,
+          ['encrypt', 'decrypt']
+        );
+      }
+
+      function addDetail(label, value) {
+        if (!value) return;
+        const row = document.createElement('div');
+        const text = document.createElement('span');
+        text.textContent = label + ': ' + value;
+        row.append(text);
+        byId('details').append(row);
+      }
+
+      function setControls(enabled) {
+        byId('submit').disabled = !enabled;
+        byId('reject').disabled = !enabled;
+      }
+
+      function startCountdown() {
+        clearInterval(timer);
+        const total = Math.max(1, Math.round((expiry - Date.now()) / 1000));
+        byId('time').max = total;
+        function tick() {
+          const left = Math.max(0, Math.ceil((expiry - Date.now()) / 1000));
+          byId('time').value = left;
+          byId('count').textContent = left + 's';
+          if (!left) clearInterval(timer);
+        }
+        tick();
+        timer = setInterval(tick, 1000);
+      }
+
+      function showApproval(context) {
+        mode = context.mode;
+        reqType = context.type;
+        const info = context.verified_info || {};
+        byId('details').replaceChildren();
+        byId('title').textContent = info.title || (mode === 'confirm' ? 'Confirm Operation' : 'Enter Passphrase');
+        addDetail('Operation', info.description);
+        addDetail('Prompt', info.prompt);
+        addDetail('Keygrip', info.keygrip);
+        addDetail('Key info', info.key_info);
+        const proc = context.best_effort_proc || {};
+        addDetail('Process', proc.command);
+        addDetail('Directory', proc.directory);
+        byId('created').textContent = context.created_at
+          ? 'Created: ' + new Date(context.created_at).toLocaleString()
+          : '';
+
+        pin = null;
+        byId('pinSlot').replaceChildren();
+        if (mode !== 'confirm') {
+          byId('pinSlot').append(byId('pinTpl').content.cloneNode(true));
+          pin = byId('pin');
+          byId('toggle').onclick = () => {
+            const visible = pin.type === 'password';
+            pin.type = visible ? 'text' : 'password';
+            byId('toggle').textContent = visible ? 'Hide' : 'Show';
+          };
+        }
+
+        byId('submit').textContent = mode === 'confirm' ? 'Allow' : 'Submit';
+        byId('locked').hidden = true;
+        byId('approval').hidden = false;
+        setControls(true);
+        startCountdown();
+        if (mode !== 'confirm') pin.focus();
+      }
+
+      function finish(message, isError) {
+        clearInterval(timer);
+        if (kprf) kprf.fill(0);
+        if (pin) pin.value = '';
+        byId('approval').hidden = true;
+        byId('locked').hidden = true;
+        status.className = isError ? 'error' : 'ok';
+        status.textContent = message;
+      }
+
+      byId('auth').onclick = async () => {
+        busy = true;
+        byId('auth').disabled = true;
+        status.className = '';
+        status.textContent = 'Waiting for Passkey prompt…';
+        try {
+          const proof = await navigator.credentials.get({
+            publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(boot.assertion.publicKey),
+          });
+          const prfFirst = proof.getClientExtensionResults().prf?.results?.first;
+          if (!prfFirst) {
+            throw Error('Authenticator did not return PRF result');
+          }
+          kprf = new Uint8Array(prfFirst.slice(0));
+
+          const auth = await postJSON('/api/req/' + boot.request_id + '/auth/finish', serializeAssertion(proof));
+          token = auth.view_token;
+          device = auth.device_id;
+          attempt = auth.attempt_no;
+
+          const key = await deriveKey('pinentry-ctx-v1');
+          const env = auth.encrypted_context;
+          const plain = await crypto.subtle.decrypt(
+            { name: 'AES-GCM', iv: fromBase64URL(env.iv), additionalData: enc.encode(boot.request_id + ':' + device + ':ctx') },
+            key,
+            fromBase64URL(env.ciphertext)
+          );
+          const contextText = dec.decode(plain);
+          new Uint8Array(plain).fill(0);
+          showApproval(JSON.parse(contextText));
+          status.textContent = '';
+        } catch (err) {
+          status.className = 'error';
+          status.textContent = err.message || String(err);
+          byId('auth').disabled = false;
+        }
+        busy = false;
+      };
+
+      async function pollStatus() {
+        const deadline = Date.now() + 5000;
+        while (Date.now() < deadline) {
+          await sleep(300);
+          try {
+            const res = await fetch('/api/req/' + boot.request_id + '/status', {
+              headers: { 'X-View-Token': token },
+            });
+            if (!res.ok) continue;
+            const s = await res.json();
+            if (s.status === 'retry') {
+              attempt = s.attempt_no;
+              if (s.expires_at) expiry = Date.parse(s.expires_at);
+              pin.value = '';
+              status.className = 'error';
+              status.textContent = s.error_msg || 'Bad passphrase, please retry';
+              setControls(true);
+              startCountdown();
+              pin.focus();
+              busy = false;
+              return;
+            }
+            if (s.status === 'failed') {
+              finish(s.error_msg || 'Verification failed', true);
+              busy = false;
+              return;
+            }
+            if (s.status === 'done') {
+              finish(attempt >= 3 ? 'Finished; check desktop for result' : 'Done');
+              busy = false;
+              return;
+            }
+            if (s.status === 'expired') {
+              finish('Request expired', true);
+              busy = false;
+              return;
+            }
+          } catch (_) {}
+        }
+        status.textContent = 'Delivered, waiting for desktop…';
+        busy = false;
+      }
+
+      byId('submit').onclick = async () => {
+        if (busy) return;
+        busy = true;
+        setControls(false);
+        status.className = '';
+        status.textContent = 'Encrypting & submitting…';
+        try {
+          const payload = mode === 'confirm' ? { approved: true } : { pin: pin.value };
+          const key = await deriveKey('pinentry-pin-v1');
+          const iv = crypto.getRandomValues(new Uint8Array(12));
+          const data = enc.encode(JSON.stringify(payload));
+          if (pin) pin.value = '';
+          const encrypted = await crypto.subtle.encrypt(
+            { name: 'AES-GCM', iv, additionalData: enc.encode(boot.request_id + ':' + device + ':pin:' + attempt) },
+            key,
+            data
+          );
+          data.fill(0);
+
+          await postJSON('/api/req/' + boot.request_id + '/submit', {
+            attempt_no: attempt,
+            encrypted_payload: { iv: toBase64URL(iv), ciphertext: toBase64URL(encrypted) },
+          });
+
+          if (reqType === 'gpg' && mode === 'pin') {
+            status.textContent = 'Submitted, waiting for desktop…';
+            pollStatus();
+          } else {
+            finish(mode === 'confirm' ? 'Allowed' : 'Submitted');
+            busy = false;
+          }
+        } catch (err) {
+          status.className = 'error';
+          status.textContent = err.message || String(err);
+          setControls(true);
+          busy = false;
+        }
+      };
+
+      byId('reject').onclick = async () => {
+        if (busy) return;
+        busy = true;
+        setControls(false);
+        try {
+          await postJSON('/api/req/' + boot.request_id + '/reject', { attempt_no: attempt });
+          finish('Rejected');
+        } catch (err) {
+          status.className = 'error';
+          status.textContent = err.message || String(err);
+          setControls(true);
+        }
+        busy = false;
+      };
+
+      addEventListener('pagehide', () => {
+        clearInterval(timer);
+        if (kprf) kprf.fill(0);
+        if (pin) pin.value = '';
+      });
+    })();
+  </script>
+</body>
+</html>
