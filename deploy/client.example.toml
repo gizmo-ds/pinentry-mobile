@@ -1,0 +1,8 @@
+# Non-sensitive client shim configuration: mode 0644, readable by shims (/etc/pinentry-mobile/client.toml, root:root).
+[ipc]
+socket_path = "" # Leave empty to auto-detect system then user socket; or set /run/pinentry-mobile/daemon.sock
+
+[routing]
+mode = "auto" # Static mode: auto | mobile | local (use PINENTRY_MOBILE_FORCE=1 for one-shot mobile testing)
+local_pinentry = "/usr/bin/pinentry-gnome3"
+local_askpass = "/usr/libexec/openssh/gnome-ssh-askpass"

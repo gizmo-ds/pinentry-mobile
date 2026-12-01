@@ -79,7 +79,7 @@ func TestResolvePath(t *testing.T) {
 	if err != nil || path != "/data/test/pinentry-mobile/devices.json" {
 		t.Fatalf("user path = %q, %v", path, err)
 	}
-	path, err = ResolvePath("", "/etc/pinentry-mobile/config.toml")
+	path, err = ResolvePath("", "/etc/pinentry-mobile/daemon.toml")
 	if err != nil || path != SystemDevicesPath {
 		t.Fatalf("system path = %q, %v", path, err)
 	}

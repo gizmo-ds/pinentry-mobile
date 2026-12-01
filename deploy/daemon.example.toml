@@ -1,0 +1,29 @@
+# Sensitive daemon configuration: mode 0600, owned by the daemon service account (/etc/pinentry-mobile/daemon.toml).
+[server]
+listen = "127.0.0.1:18443"
+socket_path = "" # System-wide: /run/pinentry-mobile/daemon.sock; user mode: leave empty for $XDG_RUNTIME_DIR
+socket_group = "" # System-wide: daily user group name (sets socket mode 0660); user mode: leave empty
+allowed_client_uids = [] # Daily user UIDs allowed to request approvals (SO_PEERCRED); empty allows daemon UID only
+rp_id = "example.com"
+rp_origins = ["https://pin.example.com"]
+public_base_url = "https://pin.example.com"
+rp_name = "Pinentry Mobile"
+
+[storage]
+devices_file = "" # System-wide: /var/lib/pinentry-mobile/devices.json; user mode: leave empty for ~/.local/share/...
+
+[security]
+require_prf = true
+request_timeout_sec = 90
+pair_timeout_sec = 120
+max_auth_failures_per_min = 10
+
+[notifier]
+provider = "ntfy"
+
+[notifier.ntfy]
+server = "https://ntfy.sh"
+topic = "replace-with-random-high-entropy-topic"
+token = "" # Optional Bearer token; username/password basic auth is also supported
+username = ""
+password = ""

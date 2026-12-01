@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,27 +13,39 @@ import (
 )
 
 const (
-	SystemPath       = "/etc/pinentry-mobile/config.toml"
+	SystemDaemonPath = "/etc/pinentry-mobile/daemon.toml"
+	SystemClientPath = "/etc/pinentry-mobile/client.toml"
 	SystemSocketPath = "/run/pinentry-mobile/daemon.sock"
 	writeAccess      = 2
 )
 
-type Config struct {
+// DaemonConfig is the sensitive server-side configuration (daemon.toml).
+type DaemonConfig struct {
 	Server   Server   `toml:"server"`
 	Storage  Storage  `toml:"storage"`
 	Security Security `toml:"security"`
-	Routing  Routing  `toml:"routing"`
 	Notifier Notifier `toml:"notifier"`
 }
 
+// ClientConfig is the non-sensitive shim configuration (client.toml).
+type ClientConfig struct {
+	IPC     IPC     `toml:"ipc"`
+	Routing Routing `toml:"routing"`
+}
+
+type IPC struct {
+	SocketPath string `toml:"socket_path"`
+}
+
 type Server struct {
-	Listen        string   `toml:"listen"`
-	SocketPath    string   `toml:"socket_path"`
-	SocketGroup   string   `toml:"socket_group"`
-	RPID          string   `toml:"rp_id"`
-	RPOrigins     []string `toml:"rp_origins"`
-	PublicBaseURL string   `toml:"public_base_url"`
-	RPName        string   `toml:"rp_name"`
+	Listen            string   `toml:"listen"`
+	SocketPath        string   `toml:"socket_path"`
+	SocketGroup       string   `toml:"socket_group"`
+	AllowedClientUIDs []uint32 `toml:"allowed_client_uids"`
+	RPID              string   `toml:"rp_id"`
+	RPOrigins         []string `toml:"rp_origins"`
+	PublicBaseURL     string   `toml:"public_base_url"`
+	RPName            string   `toml:"rp_name"`
 }
 
 type Storage struct {
@@ -65,8 +78,8 @@ type NtfyConfig struct {
 	Password string `toml:"password"`
 }
 
-func Default() Config {
-	return Config{
+func DefaultDaemon() DaemonConfig {
+	return DaemonConfig{
 		Server: Server{Listen: "127.0.0.1:18443", RPName: "Pinentry Mobile"},
 		Security: Security{
 			RequirePRF:            true,
@@ -75,28 +88,30 @@ func Default() Config {
 			MaxAuthFailuresPerMin: 10,
 		},
 		Notifier: Notifier{Ntfy: NtfyConfig{Server: "https://ntfy.sh"}},
-		Routing: Routing{
-			Mode:          "auto",
-			LocalPinentry: "/usr/bin/pinentry-gnome3",
-			LocalAskpass:  "/usr/libexec/openssh/gnome-ssh-askpass",
-		},
 	}
 }
 
-func Load(explicit string) (Config, string, error) {
-	cfg := Default()
-	path, required, err := configPath(explicit)
+func DefaultClient() ClientConfig {
+	return ClientConfig{Routing: Routing{
+		Mode:          "auto",
+		LocalPinentry: "/usr/bin/pinentry-gnome3",
+		LocalAskpass:  "/usr/libexec/openssh/gnome-ssh-askpass",
+	}}
+}
+
+// LoadDaemon reads daemon.toml. An unreadable system file returns an error
+// satisfying errors.Is(err, fs.ErrPermission) so callers can detect UID separation.
+func LoadDaemon(explicit string) (DaemonConfig, string, error) {
+	cfg := DefaultDaemon()
+	path, required, err := configPath(explicit, SystemDaemonPath, "daemon.toml")
 	if err != nil {
 		return cfg, "", err
 	}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) && !required {
-		return cfg, path, nil
+	data, ok, err := readConfig(path, required)
+	if err != nil || !ok {
+		return cfg, path, err
 	}
-	if err != nil {
-		return cfg, path, fmt.Errorf("read config %s: %w", path, err)
-	}
-	if err := toml.Unmarshal(data, &cfg); err != nil {
+	if err := decodeStrict(data, &cfg); err != nil {
 		return cfg, path, fmt.Errorf("parse config %s: %w", path, err)
 	}
 	cfg.applyDefaults()
@@ -106,24 +121,62 @@ func Load(explicit string) (Config, string, error) {
 	return cfg, path, nil
 }
 
-func configPath(explicit string) (string, bool, error) {
+func LoadClient(explicit string) (ClientConfig, string, error) {
+	cfg := DefaultClient()
+	path, required, err := configPath(explicit, SystemClientPath, "client.toml")
+	if err != nil {
+		return cfg, "", err
+	}
+	data, ok, err := readConfig(path, required)
+	if err != nil || !ok {
+		return cfg, path, err
+	}
+	if err := decodeStrict(data, &cfg); err != nil {
+		return cfg, path, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	cfg.applyDefaults()
+	if err := cfg.validate(); err != nil {
+		return cfg, path, fmt.Errorf("validate config %s: %w", path, err)
+	}
+	return cfg, path, nil
+}
+
+// decodeStrict rejects unknown keys so a legacy or mis-split file fails loudly.
+func decodeStrict(data []byte, dst any) error {
+	decoder := toml.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(dst)
+}
+
+func readConfig(path string, required bool) ([]byte, bool, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) && !required {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read config %s: %w", path, err)
+	}
+	return data, true, nil
+}
+
+func configPath(explicit, systemPath, name string) (string, bool, error) {
 	if explicit != "" {
 		return explicit, true, nil
 	}
-	if _, err := os.Stat(SystemPath); err == nil {
-		return SystemPath, true, nil
+	if _, err := os.Stat(systemPath); err == nil {
+		return systemPath, true, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", false, fmt.Errorf("stat config %s: %w", SystemPath, err)
+		return "", false, fmt.Errorf("stat config %s: %w", systemPath, err)
 	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", false, fmt.Errorf("locate user config: %w", err)
 	}
-	return filepath.Join(dir, "pinentry-mobile", "config.toml"), false, nil
+	return filepath.Join(dir, "pinentry-mobile", name), false, nil
 }
 
-func (c *Config) applyDefaults() {
-	defaults := Default()
+func (c *DaemonConfig) applyDefaults() {
+	defaults := DefaultDaemon()
 	if c.Server.Listen == "" {
 		c.Server.Listen = defaults.Server.Listen
 	}
@@ -142,6 +195,10 @@ func (c *Config) applyDefaults() {
 	if c.Security.MaxAuthFailuresPerMin == 0 {
 		c.Security.MaxAuthFailuresPerMin = defaults.Security.MaxAuthFailuresPerMin
 	}
+}
+
+func (c *ClientConfig) applyDefaults() {
+	defaults := DefaultClient()
 	if c.Routing.Mode == "" {
 		c.Routing.Mode = defaults.Routing.Mode
 	}
@@ -153,12 +210,7 @@ func (c *Config) applyDefaults() {
 	}
 }
 
-func (c Config) validate() error {
-	switch c.Routing.Mode {
-	case "auto", "mobile", "local":
-	default:
-		return fmt.Errorf("routing.mode must be auto, mobile, or local")
-	}
+func (c DaemonConfig) validate() error {
 	if c.Security.RequestTimeoutSec < 1 || c.Security.PairTimeoutSec < 1 {
 		return errors.New("security timeouts must be positive")
 	}
@@ -174,7 +226,19 @@ func (c Config) validate() error {
 	return nil
 }
 
-func ResolveSocketPath(explicit, configured, sourcePath string) (string, error) {
+func (c ClientConfig) validate() error {
+	switch c.Routing.Mode {
+	case "auto", "mobile", "local":
+	default:
+		return fmt.Errorf("routing.mode must be auto, mobile, or local")
+	}
+	if c.IPC.SocketPath != "" && !filepath.IsAbs(c.IPC.SocketPath) {
+		return errors.New("ipc.socket_path must be absolute")
+	}
+	return nil
+}
+
+func explicitSocket(explicit, configured string) (string, error) {
 	for _, path := range []string{explicit, os.Getenv("PINENTRY_MOBILE_SOCK"), configured} {
 		if path != "" {
 			if !filepath.IsAbs(path) {
@@ -183,7 +247,26 @@ func ResolveSocketPath(explicit, configured, sourcePath string) (string, error) 
 			return path, nil
 		}
 	}
-	if sourcePath == SystemPath {
+	return "", nil
+}
+
+// ResolveDaemonSocketPath picks where the daemon listens.
+func ResolveDaemonSocketPath(explicit, configured, sourcePath string) (string, error) {
+	if path, err := explicitSocket(explicit, configured); path != "" || err != nil {
+		return path, err
+	}
+	if sourcePath == SystemDaemonPath {
+		return SystemSocketPath, nil
+	}
+	return UserSocketPath()
+}
+
+// ResolveClientSocketPath picks which socket a shim or CLI dials.
+func ResolveClientSocketPath(explicit, configured, sourcePath string) (string, error) {
+	if path, err := explicitSocket(explicit, configured); path != "" || err != nil {
+		return path, err
+	}
+	if sourcePath == SystemClientPath {
 		return SystemSocketPath, nil
 	}
 	if info, err := os.Stat(SystemSocketPath); err == nil && info.Mode()&os.ModeSocket != 0 && syscall.Access(SystemSocketPath, writeAccess) == nil {

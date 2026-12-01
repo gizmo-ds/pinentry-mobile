@@ -51,7 +51,7 @@ func ResolvePath(configured, sourcePath string) (string, error) {
 		}
 		return configured, nil
 	}
-	if sourcePath == config.SystemPath {
+	if sourcePath == config.SystemDaemonPath {
 		return SystemDevicesPath, nil
 	}
 	if dir := os.Getenv("XDG_DATA_HOME"); dir != "" {
