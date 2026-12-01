@@ -1,0 +1,58 @@
+package ipc
+
+type CreateRequest struct {
+	Type           string       `json:"type"`
+	Mode           string       `json:"mode"`
+	VerifiedInfo   VerifiedInfo `json:"verified_info"`
+	BestEffortProc ProcInfo     `json:"best_effort_proc"`
+	VaultKeyID     string       `json:"vault_key_id,omitempty"`
+	ErrorMsg       string       `json:"error_msg,omitempty"`
+}
+
+type VerifiedInfo struct {
+	Description string `json:"description,omitempty"`
+	Prompt      string `json:"prompt,omitempty"`
+	Title       string `json:"title,omitempty"`
+	KeyInfo     string `json:"key_info,omitempty"`
+	Keygrip     string `json:"keygrip,omitempty"`
+}
+
+type ProcInfo struct {
+	PID       int    `json:"pid,omitempty"`
+	Command   string `json:"command,omitempty"`
+	Directory string `json:"directory,omitempty"`
+}
+
+type Session struct {
+	ID        string `json:"id"`
+	AttemptNo int    `json:"attempt_no"`
+}
+
+type WaitRequest struct {
+	AttemptNo int `json:"attempt_no"`
+}
+
+type WaitResult struct {
+	Status    string `json:"status"`
+	AttemptNo int    `json:"attempt_no"`
+	PIN       []byte `json:"pin,omitempty"`
+}
+
+type RetryRequest struct {
+	AttemptNo int    `json:"attempt_no"`
+	ErrorMsg  string `json:"error_msg"`
+}
+
+type Health struct {
+	Version     string `json:"version"`
+	Running     bool   `json:"running"`
+	DeviceCount int    `json:"device_count"`
+	RoutingMode string `json:"routing_mode"`
+}
+
+const (
+	StatusApproved = "approved"
+	StatusRejected = "rejected"
+	StatusExpired  = "expired"
+	StatusClosed   = "closed"
+)
