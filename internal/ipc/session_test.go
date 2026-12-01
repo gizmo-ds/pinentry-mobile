@@ -147,3 +147,45 @@ func TestSessionCloseInterruptsWait(t *testing.T) {
 		t.Fatal("close did not interrupt wait")
 	}
 }
+
+func TestWaitConsumesEachAttemptOnce(t *testing.T) {
+	m := NewManager(time.Second)
+	created, err := m.Create(CreateRequest{Type: "gpg", Mode: "pin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Deliver(created.ID, 1, []byte("pin")); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := m.Wait(context.Background(), created.ID, 1); err != nil || string(result.PIN) != "pin" {
+		t.Fatalf("first wait = %+v, %v", result, err)
+	}
+	if _, err := m.Wait(context.Background(), created.ID, 1); !errors.Is(err, ErrConflict) {
+		t.Fatalf("second wait error = %v, want conflict", err)
+	}
+	if _, err := m.Retry(created.ID, 1, "Bad passphrase"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Deliver(created.ID, 2, []byte("pin2")); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := m.Wait(context.Background(), created.ID, 2); err != nil || string(result.PIN) != "pin2" {
+		t.Fatalf("retry wait = %+v, %v", result, err)
+	}
+}
+
+func TestCloseReportsOutcome(t *testing.T) {
+	m := NewManager(time.Second)
+	got := make(chan [3]string, 1)
+	m.SetOnClosed(func(id, outcome, msg string) { got <- [3]string{id, outcome, msg} })
+	created, _ := m.CreateForUID(7, CreateRequest{Type: "gpg", Mode: "pin"})
+	if err := m.CloseForUID(8, created.ID, "failed", "x"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("foreign close = %v", err)
+	}
+	if err := m.CloseForUID(7, created.ID, "failed", "Bad passphrase"); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-got; r != [3]string{created.ID, "failed", "Bad passphrase"} {
+		t.Fatalf("closed callback = %v", r)
+	}
+}

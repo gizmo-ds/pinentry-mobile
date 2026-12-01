@@ -11,22 +11,32 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/gizmo-ds/pinentry-mobile/internal/store"
 )
 
 type Server struct {
-	socketPath     string
-	listener       net.Listener
-	http           *http.Server
-	closeOnce      sync.Once
-	deviceCount    func() int
-	openPair       func(string) (PairTicket, error)
-	sessionCreated func(Session)
+	socketPath         string
+	listener           net.Listener
+	http               *http.Server
+	closeOnce          sync.Once
+	deviceCount        func() int
+	openPair           func(string) (PairTicket, error)
+	sessionCreated     func(Session)
+	daemonUID          uint32
+	allowedUIDs        []uint32
+	listDevices        func() ([]DeviceSummary, error)
+	revokeDevice       func(string) error
+	testNotify         func(context.Context) error
+	publicBaseURL      string
+	notifierConfigured bool
 }
 
-func Listen(socketPath, socketGroup, version, routingMode string, manager *Manager, options ...ServerOption) (*Server, error) {
+func Listen(socketPath, socketGroup, version string, manager *Manager, options ...ServerOption) (*Server, error) {
 	if err := prepareSocket(socketPath); err != nil {
 		return nil, err
 	}
@@ -51,7 +61,7 @@ func Listen(socketPath, socketGroup, version, routingMode string, manager *Manag
 		}
 		if err := os.Chown(socketPath, -1, gid); err != nil {
 			cleanup()
-			return nil, fmt.Errorf("set socket group: %w", err)
+			return nil, fmt.Errorf("set socket group (ensure the daemon user belongs to group %q): %w", socketGroup, err)
 		}
 	}
 	mode := os.FileMode(0o600)
@@ -63,19 +73,19 @@ func Listen(socketPath, socketGroup, version, routingMode string, manager *Manag
 		return nil, fmt.Errorf("set socket permissions: %w", err)
 	}
 
-	s := &Server{socketPath: socketPath, listener: peerListener{Listener: listener}}
+	s := &Server{socketPath: socketPath, listener: listener, daemonUID: uint32(os.Geteuid())}
 	for _, option := range options {
 		option(s)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /ipc/health", func(w http.ResponseWriter, _ *http.Request) {
-		health := Health{Version: version, Running: true, RoutingMode: routingMode}
+	mux.HandleFunc("GET /ipc/health", s.guard(s.canHealth, func(w http.ResponseWriter, _ *http.Request, _ uint32) {
+		health := Health{Version: version, Running: true, PublicBaseURL: s.publicBaseURL, NotifierConfigured: s.notifierConfigured}
 		if s.deviceCount != nil {
 			health.DeviceCount = s.deviceCount()
 		}
 		writeJSON(w, http.StatusOK, health)
-	})
-	mux.HandleFunc("POST /ipc/pair", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("POST /ipc/admin/pair", s.guard(s.canAdmin, func(w http.ResponseWriter, r *http.Request, _ uint32) {
 		if s.openPair == nil {
 			http.NotFound(w, r)
 			return
@@ -94,13 +104,54 @@ func Listen(socketPath, socketGroup, version, routingMode string, manager *Manag
 			return
 		}
 		writeJSON(w, http.StatusCreated, ticket)
-	})
-	mux.HandleFunc("POST /ipc/sessions", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("GET /ipc/admin/devices", s.guard(s.canAdmin, func(w http.ResponseWriter, r *http.Request, _ uint32) {
+		if s.listDevices == nil {
+			http.NotFound(w, r)
+			return
+		}
+		devices, err := s.listDevices()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, errors.New("list devices failed"))
+			return
+		}
+		if devices == nil {
+			devices = []DeviceSummary{}
+		}
+		writeJSON(w, http.StatusOK, devices)
+	}))
+	mux.HandleFunc("DELETE /ipc/admin/devices/{id}", s.guard(s.canAdmin, func(w http.ResponseWriter, r *http.Request, _ uint32) {
+		if s.revokeDevice == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if err := s.revokeDevice(r.PathValue("id")); err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, store.ErrNotFound) {
+				status = http.StatusNotFound
+			}
+			writeError(w, status, errors.New("revoke device failed"))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	mux.HandleFunc("POST /ipc/admin/test-notify", s.guard(s.canAdmin, func(w http.ResponseWriter, r *http.Request, _ uint32) {
+		if s.testNotify == nil {
+			writeError(w, http.StatusServiceUnavailable, errors.New("notifier is not configured"))
+			return
+		}
+		if err := s.testNotify(r.Context()); err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	}))
+	mux.HandleFunc("POST /ipc/sessions", s.guard(s.canClient, func(w http.ResponseWriter, r *http.Request, uid uint32) {
 		var req CreateRequest
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		created, err := manager.Create(req)
+		created, err := manager.CreateForUID(uid, req)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
@@ -109,15 +160,16 @@ func Listen(socketPath, socketGroup, version, routingMode string, manager *Manag
 			s.sessionCreated(created)
 		}
 		writeJSON(w, http.StatusCreated, created)
-	})
-	mux.HandleFunc("POST /ipc/sessions/{id}/wait", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("POST /ipc/sessions/{id}/wait", s.guard(s.canClient, func(w http.ResponseWriter, r *http.Request, uid uint32) {
 		var req WaitRequest
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		result, err := manager.Wait(r.Context(), r.PathValue("id"), req.AttemptNo)
+		id := r.PathValue("id")
+		result, err := manager.WaitForUID(r.Context(), uid, id, req.AttemptNo)
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			manager.Close(r.PathValue("id"))
+			manager.CloseForUID(uid, id, "cancelled", "")
 			return
 		}
 		if err != nil {
@@ -126,28 +178,56 @@ func Listen(socketPath, socketGroup, version, routingMode string, manager *Manag
 		}
 		defer zero(result.PIN)
 		writeJSON(w, http.StatusOK, result)
-	})
-	mux.HandleFunc("POST /ipc/sessions/{id}/retry", func(w http.ResponseWriter, r *http.Request) {
+	}))
+	mux.HandleFunc("POST /ipc/sessions/{id}/retry", s.guard(s.canClient, func(w http.ResponseWriter, r *http.Request, uid uint32) {
 		var req RetryRequest
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		session, err := manager.Retry(r.PathValue("id"), req.AttemptNo, req.ErrorMsg)
+		session, err := manager.RetryForUID(uid, r.PathValue("id"), req.AttemptNo, req.ErrorMsg)
 		if err != nil {
 			writeSessionError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, session)
-	})
-	mux.HandleFunc("DELETE /ipc/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
-		if err := manager.Close(r.PathValue("id")); err != nil {
+	}))
+	mux.HandleFunc("DELETE /ipc/sessions/{id}", s.guard(s.canClient, func(w http.ResponseWriter, r *http.Request, uid uint32) {
+		query := r.URL.Query()
+		if err := manager.CloseForUID(uid, r.PathValue("id"), query.Get("outcome"), query.Get("error_msg")); err != nil {
 			writeSessionError(w, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
-	})
-	s.http = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	}))
+	s.http = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ConnContext:       func(ctx context.Context, conn net.Conn) context.Context { return withPeerUID(ctx, conn) },
+	}
 	return s, nil
+}
+
+func (s *Server) isAllowedClient(uid uint32) bool {
+	if len(s.allowedUIDs) == 0 {
+		return uid == s.daemonUID
+	}
+	return slices.Contains(s.allowedUIDs, uid)
+}
+
+func (s *Server) canAdmin(uid uint32) bool  { return uid == s.daemonUID || uid == 0 }
+func (s *Server) canClient(uid uint32) bool { return s.isAllowedClient(uid) }
+func (s *Server) canHealth(uid uint32) bool { return s.isAllowedClient(uid) || s.canAdmin(uid) }
+
+// guard authorizes the kernel-reported peer UID before running a handler.
+func (s *Server) guard(allowed func(uint32) bool, next func(http.ResponseWriter, *http.Request, uint32)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		uid, ok := peerUIDFromContext(r.Context())
+		if !ok || !allowed(uid) {
+			writeError(w, http.StatusForbidden, ErrForbidden)
+			return
+		}
+		next(w, r, uid)
+	}
 }
 
 func (s *Server) Serve() error {
@@ -211,6 +291,8 @@ func writeSessionError(w http.ResponseWriter, err error) {
 	status := http.StatusBadRequest
 	if errors.Is(err, ErrNotFound) {
 		status = http.StatusNotFound
+	} else if errors.Is(err, ErrForbidden) {
+		status = http.StatusForbidden
 	} else if errors.Is(err, ErrConflict) {
 		status = http.StatusConflict
 	}

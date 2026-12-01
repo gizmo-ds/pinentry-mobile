@@ -29,7 +29,7 @@ func (c approvingIPCClient) CreateSession(ctx context.Context, req ipc.CreateReq
 func TestAskpassApprovalOverUDS(t *testing.T) {
 	manager := ipc.NewManager(time.Second)
 	socket := filepath.Join(t.TempDir(), "daemon.sock")
-	server, err := ipc.Listen(socket, "", "test", "mobile", manager)
+	server, err := ipc.Listen(socket, "", "test", manager)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -54,10 +54,18 @@ type SessionStatus struct {
 }
 
 type Health struct {
-	Version     string `json:"version"`
-	Running     bool   `json:"running"`
-	DeviceCount int    `json:"device_count"`
-	RoutingMode string `json:"routing_mode"`
+	Version            string `json:"version"`
+	Running            bool   `json:"running"`
+	DeviceCount        int    `json:"device_count"`
+	PublicBaseURL      string `json:"public_base_url,omitempty"`
+	NotifierConfigured bool   `json:"notifier_configured,omitempty"`
+}
+
+// DeviceSummary is the non-secret device view exposed to administrators.
+type DeviceSummary struct {
+	DeviceID  string    `json:"device_id"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type PairRequest struct {

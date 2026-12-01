@@ -11,14 +11,16 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("session not found")
-	ErrConflict = errors.New("session attempt is not pending")
+	ErrNotFound  = errors.New("session not found")
+	ErrConflict  = errors.New("session attempt is not pending")
+	ErrForbidden = errors.New("forbidden")
 )
 
 type Manager struct {
 	mu       sync.Mutex
 	sessions map[string]*approvalSession
 	timeout  time.Duration
+	onClosed func(id, outcome, errorMsg string)
 }
 
 type approvalSession struct {
@@ -29,13 +31,31 @@ type approvalSession struct {
 	ready     chan struct{}
 	timer     *time.Timer
 	expiresAt time.Time
+	ownerUID  uint32
+	hasOwner  bool
+	consumed  bool
 }
 
 func NewManager(timeout time.Duration) *Manager {
 	return &Manager{sessions: make(map[string]*approvalSession), timeout: timeout}
 }
 
+// SetOnClosed registers a callback run (without the manager lock) after a session is closed.
+func (m *Manager) SetOnClosed(fn func(id, outcome, errorMsg string)) {
+	m.mu.Lock()
+	m.onClosed = fn
+	m.mu.Unlock()
+}
+
 func (m *Manager) Create(req CreateRequest) (Session, error) {
+	return m.create(nil, req)
+}
+
+func (m *Manager) CreateForUID(uid uint32, req CreateRequest) (Session, error) {
+	return m.create(&uid, req)
+}
+
+func (m *Manager) create(uid *uint32, req CreateRequest) (Session, error) {
 	if req.Type != "gpg" && req.Type != "ssh" {
 		return Session{}, errors.New("type must be gpg or ssh")
 	}
@@ -56,6 +76,9 @@ func (m *Manager) Create(req CreateRequest) (Session, error) {
 		ready:     make(chan struct{}),
 		expiresAt: time.Now().Add(m.timeout),
 	}
+	if uid != nil {
+		s.ownerUID, s.hasOwner = *uid, true
+	}
 	id := hex.EncodeToString(raw[:])
 	m.mu.Lock()
 	m.sessions[id] = s
@@ -65,8 +88,23 @@ func (m *Manager) Create(req CreateRequest) (Session, error) {
 }
 
 func (m *Manager) Wait(ctx context.Context, id string, attempt int) (WaitResult, error) {
+	return m.wait(ctx, nil, id, attempt)
+}
+
+func (m *Manager) WaitForUID(ctx context.Context, uid uint32, id string, attempt int) (WaitResult, error) {
+	return m.wait(ctx, &uid, id, attempt)
+}
+
+// wait delivers each attempt's result exactly once; a second wait gets ErrConflict.
+func (m *Manager) wait(ctx context.Context, uid *uint32, id string, attempt int) (WaitResult, error) {
 	m.mu.Lock()
 	s, err := m.getAttemptLocked(id, attempt)
+	if err == nil {
+		err = s.authorizeLocked(uid)
+	}
+	if err == nil && s.consumed {
+		err = ErrConflict
+	}
 	if err != nil {
 		m.mu.Unlock()
 		return WaitResult{}, err
@@ -78,6 +116,10 @@ func (m *Manager) Wait(ctx context.Context, id string, attempt int) (WaitResult,
 	case <-ready:
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		if s.consumed {
+			return WaitResult{}, ErrConflict
+		}
+		s.consumed = true
 		result := s.result
 		result.PIN = append([]byte(nil), s.result.PIN...)
 		zero(s.result.PIN)
@@ -86,6 +128,13 @@ func (m *Manager) Wait(ctx context.Context, id string, attempt int) (WaitResult,
 	case <-ctx.Done():
 		return WaitResult{}, ctx.Err()
 	}
+}
+
+func (s *approvalSession) authorizeLocked(uid *uint32) error {
+	if uid != nil && s.hasOwner && s.ownerUID != *uid {
+		return ErrForbidden
+	}
+	return nil
 }
 
 func (m *Manager) Deliver(id string, attempt int, pin []byte) error {
@@ -123,10 +172,21 @@ func (m *Manager) Reject(id string, attempt int) error {
 }
 
 func (m *Manager) Retry(id string, attempt int, errorMsg string) (Session, error) {
+	return m.retry(nil, id, attempt, errorMsg)
+}
+
+func (m *Manager) RetryForUID(uid uint32, id string, attempt int, errorMsg string) (Session, error) {
+	return m.retry(&uid, id, attempt, errorMsg)
+}
+
+func (m *Manager) retry(uid *uint32, id string, attempt int, errorMsg string) (Session, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, err := m.getAttemptLocked(id, attempt)
 	if err != nil {
+		return Session{}, err
+	}
+	if err := s.authorizeLocked(uid); err != nil {
 		return Session{}, err
 	}
 	if s.state != "delivered" {
@@ -136,6 +196,7 @@ func (m *Manager) Retry(id string, attempt int, errorMsg string) (Session, error
 	s.result = WaitResult{}
 	s.attempt++
 	s.state = "pending"
+	s.consumed = false
 	s.request.ErrorMsg = errorMsg
 	s.ready = make(chan struct{})
 	s.expiresAt = time.Now().Add(m.timeout)
@@ -145,11 +206,24 @@ func (m *Manager) Retry(id string, attempt int, errorMsg string) (Session, error
 }
 
 func (m *Manager) Close(id string) error {
+	return m.close(nil, id, "", "")
+}
+
+// CloseForUID closes a session on behalf of its owner, recording outcome (done, failed, cancelled).
+func (m *Manager) CloseForUID(uid uint32, id, outcome, errorMsg string) error {
+	return m.close(&uid, id, outcome, errorMsg)
+}
+
+func (m *Manager) close(uid *uint32, id, outcome, errorMsg string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	s, ok := m.sessions[id]
 	if !ok {
+		m.mu.Unlock()
 		return ErrNotFound
+	}
+	if err := s.authorizeLocked(uid); err != nil {
+		m.mu.Unlock()
+		return err
 	}
 	delete(m.sessions, id)
 	s.timer.Stop()
@@ -161,6 +235,14 @@ func (m *Manager) Close(id string) error {
 		if wasPending {
 			close(s.ready)
 		}
+	}
+	callback := m.onClosed
+	m.mu.Unlock()
+	if outcome == "" {
+		outcome = "done"
+	}
+	if callback != nil {
+		callback(id, outcome, errorMsg)
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package ipc
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,7 +19,7 @@ func TestUnixSocketSessionRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !health.Running || health.RoutingMode != "mobile" || health.Version != "test" {
+	if !health.Running || health.Version != "test" {
 		t.Fatalf("unexpected health: %+v", health)
 	}
 	info, err := os.Stat(server.socketPath)
@@ -62,7 +63,7 @@ func TestUnixSocketSessionRoundTrip(t *testing.T) {
 func TestPairAndDeviceCountOverUnixSocket(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.sock")
 	openedName := ""
-	server, err := Listen(path, "", "test", "mobile", NewManager(time.Second),
+	server, err := Listen(path, "", "test", NewManager(time.Second),
 		WithDeviceCount(func() int { return 2 }),
 		WithPairOpener(func(name string) (PairTicket, error) {
 			openedName = name
@@ -89,7 +90,7 @@ func TestSessionCreatedHookDoesNotRunOnRetry(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.sock")
 	manager := NewManager(time.Second)
 	created := make(chan string, 2)
-	server, err := Listen(path, "", "test", "mobile", manager, WithSessionCreated(func(session Session) {
+	server, err := Listen(path, "", "test", manager, WithSessionCreated(func(session Session) {
 		created <- session.ID
 	}))
 	if err != nil {
@@ -130,13 +131,13 @@ func TestListenReplacesOnlyStaleSocket(t *testing.T) {
 	listener.Close()
 
 	manager := NewManager(time.Second)
-	server, err := Listen(path, "", "test", "auto", manager)
+	server, err := Listen(path, "", "test", manager)
 	if err != nil {
 		t.Fatalf("listen on stale socket: %v", err)
 	}
 	go server.Serve()
 	defer server.Close()
-	if _, err := Listen(path, "", "test", "auto", manager); err == nil {
+	if _, err := Listen(path, "", "test", manager); err == nil {
 		t.Fatal("expected active socket to be rejected")
 	}
 	client := NewClient(path)
@@ -150,7 +151,7 @@ func TestListenRefusesNonSocket(t *testing.T) {
 	if err := os.WriteFile(path, []byte("do not remove"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Listen(path, "", "test", "auto", NewManager(time.Second)); err == nil {
+	if _, err := Listen(path, "", "test", NewManager(time.Second)); err == nil {
 		t.Fatal("expected non-socket path to fail")
 	}
 	data, err := os.ReadFile(path)
@@ -159,21 +160,116 @@ func TestListenRefusesNonSocket(t *testing.T) {
 	}
 }
 
-func TestSameExecutable(t *testing.T) {
-	if err := sameExecutable(os.Getpid()); err != nil {
-		t.Fatalf("current process rejected: %v", err)
+func startAuthServer(t *testing.T, manager *Manager, options ...ServerOption) *Client {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "daemon.sock")
+	server, err := Listen(path, "", "test", manager, options...)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if os.Getpid() != 1 {
-		if err := sameExecutable(1); err == nil {
-			t.Fatal("expected a different process executable to be rejected")
+	go server.Serve()
+	t.Cleanup(func() { server.Close() })
+	return NewClient(path)
+}
+
+func adminOptions() []ServerOption {
+	return []ServerOption{
+		WithPairOpener(func(string) (PairTicket, error) { return PairTicket{PairID: "p"}, nil }),
+		WithDeviceManager(func() ([]DeviceSummary, error) { return nil, nil }, func(string) error { return nil }),
+		WithTestNotifier(func(context.Context) error { return nil }),
+	}
+}
+
+func assertAdminRoutes(t *testing.T, client *Client, wantAllowed bool) {
+	t.Helper()
+	ctx := context.Background()
+	_, pairErr := client.OpenPair(ctx, "phone")
+	_, listErr := client.ListDevices(ctx)
+	revokeErr := client.RevokeDevice(ctx, "d")
+	notifyErr := client.TestNotify(ctx)
+	for name, err := range map[string]error{"pair": pairErr, "list": listErr, "revoke": revokeErr, "notify": notifyErr} {
+		if wantAllowed && err != nil {
+			t.Fatalf("admin %s denied: %v", name, err)
 		}
+		if !wantAllowed && !errors.Is(err, ErrForbidden) {
+			t.Fatalf("admin %s error = %v, want forbidden", name, err)
+		}
+	}
+}
+
+func TestAllowedClientUIDCannotUseAdminRoutes(t *testing.T) {
+	uid := uint32(os.Getuid())
+	options := append(adminOptions(), WithDaemonUID(uid+1), WithAllowedClientUIDs([]uint32{uid}))
+	client := startAuthServer(t, NewManager(time.Second), options...)
+	if _, err := client.Health(context.Background()); err != nil {
+		t.Fatalf("allowed UID health: %v", err)
+	}
+	if _, err := client.CreateSession(context.Background(), CreateRequest{Type: "gpg", Mode: "pin"}); err != nil {
+		t.Fatalf("allowed UID session: %v", err)
+	}
+	assertAdminRoutes(t, client, false)
+}
+
+func TestUnlistedUIDIsForbiddenEverywhere(t *testing.T) {
+	uid := uint32(os.Getuid())
+	options := append(adminOptions(), WithDaemonUID(uid+1), WithAllowedClientUIDs([]uint32{uid + 2}))
+	client := startAuthServer(t, NewManager(time.Second), options...)
+	if _, err := client.Health(context.Background()); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("health error = %v, want forbidden", err)
+	}
+	if _, err := client.CreateSession(context.Background(), CreateRequest{Type: "gpg", Mode: "pin"}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("session error = %v, want forbidden", err)
+	}
+	assertAdminRoutes(t, client, false)
+}
+
+func TestDaemonUIDCanAdministerAndDefaultsToSameUIDClient(t *testing.T) {
+	client := startAuthServer(t, NewManager(time.Second), adminOptions()...)
+	assertAdminRoutes(t, client, true)
+	if _, err := client.CreateSession(context.Background(), CreateRequest{Type: "gpg", Mode: "pin"}); err != nil {
+		t.Fatalf("daemon-UID session: %v", err)
+	}
+}
+
+func TestRootIsAdminButNotImplicitClient(t *testing.T) {
+	s := &Server{daemonUID: 1001, allowedUIDs: []uint32{1000}}
+	if !s.canAdmin(0) || !s.canAdmin(1001) || s.canAdmin(1000) {
+		t.Fatal("admin allowlist is wrong")
+	}
+	if s.canClient(0) || !s.canClient(1000) || s.canClient(1001) {
+		t.Fatal("client allowlist is wrong")
+	}
+	if !s.canHealth(0) || !s.canHealth(1000) || !s.canHealth(1001) || s.canHealth(5) {
+		t.Fatal("health allowlist is wrong")
+	}
+}
+
+func TestSessionsAreBoundToCreatingUID(t *testing.T) {
+	manager := NewManager(time.Second)
+	client := startAuthServer(t, manager)
+	other, err := manager.CreateForUID(uint32(os.Getuid())+1, CreateRequest{Type: "gpg", Mode: "pin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := client.WaitSession(ctx, other.ID, 1); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("wait error = %v, want forbidden", err)
+	}
+	if _, err := client.RetrySession(ctx, other.ID, 1, "x"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("retry error = %v, want forbidden", err)
+	}
+	if err := client.CloseSession(ctx, other.ID); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("close error = %v, want forbidden", err)
+	}
+	if _, err := manager.Status(other.ID); err != nil {
+		t.Fatalf("session was removed by another UID: %v", err)
 	}
 }
 
 func startTestServer(t *testing.T) (*Server, *Manager) {
 	t.Helper()
 	manager := NewManager(time.Second)
-	server, err := Listen(filepath.Join(t.TempDir(), "daemon.sock"), "", "test", "mobile", manager)
+	server, err := Listen(filepath.Join(t.TempDir(), "daemon.sock"), "", "test", manager)
 	if err != nil {
 		t.Fatal(err)
 	}

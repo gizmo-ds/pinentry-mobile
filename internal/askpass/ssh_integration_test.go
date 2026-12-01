@@ -82,7 +82,7 @@ func TestSSHAddConfirmThroughUDS(t *testing.T) {
 	}
 
 	manager := ipc.NewManager(10 * time.Second)
-	server, err := ipc.Listen(socket, "", "test", "mobile", manager)
+	server, err := ipc.Listen(socket, "", "test", manager)
 	if err != nil {
 		t.Fatal(err)
 	}

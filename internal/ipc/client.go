@@ -33,7 +33,7 @@ func (c *Client) Health(ctx context.Context) (Health, error) {
 
 func (c *Client) OpenPair(ctx context.Context, name string) (PairTicket, error) {
 	var ticket PairTicket
-	err := c.do(ctx, http.MethodPost, "/ipc/pair", PairRequest{Name: name}, &ticket)
+	err := c.do(ctx, http.MethodPost, "/ipc/admin/pair", PairRequest{Name: name}, &ticket)
 	return ticket, err
 }
 
@@ -58,6 +58,26 @@ func (c *Client) RetrySession(ctx context.Context, id string, attempt int, error
 
 func (c *Client) CloseSession(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/ipc/sessions/"+url.PathEscape(id), nil, nil)
+}
+
+// CloseSessionWithOutcome closes a session recording done, failed, or cancelled.
+func (c *Client) CloseSessionWithOutcome(ctx context.Context, id, outcome, errorMsg string) error {
+	query := url.Values{"outcome": {outcome}, "error_msg": {errorMsg}}
+	return c.do(ctx, http.MethodDelete, "/ipc/sessions/"+url.PathEscape(id)+"?"+query.Encode(), nil, nil)
+}
+
+func (c *Client) ListDevices(ctx context.Context) ([]DeviceSummary, error) {
+	var devices []DeviceSummary
+	err := c.do(ctx, http.MethodGet, "/ipc/admin/devices", nil, &devices)
+	return devices, err
+}
+
+func (c *Client) RevokeDevice(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/ipc/admin/devices/"+url.PathEscape(id), nil, nil)
+}
+
+func (c *Client) TestNotify(ctx context.Context) error {
+	return c.do(ctx, http.MethodPost, "/ipc/admin/test-notify", nil, nil)
 }
 
 func (c *Client) CloseIdleConnections() {
@@ -92,6 +112,12 @@ func (c *Client) do(ctx context.Context, method, path string, input, output any)
 		json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&failure)
 		if failure.Error == "" {
 			failure.Error = resp.Status
+		}
+		switch resp.StatusCode {
+		case http.StatusForbidden:
+			return fmt.Errorf("%w: %s", ErrForbidden, failure.Error)
+		case http.StatusNotFound:
+			return fmt.Errorf("%w: %s", ErrNotFound, failure.Error)
 		}
 		return errors.New(failure.Error)
 	}
