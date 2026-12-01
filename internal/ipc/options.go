@@ -13,3 +13,9 @@ func WithPairOpener(open func(name string) (PairTicket, error)) ServerOption {
 		server.openPair = open
 	}
 }
+
+func WithSessionCreated(created func(Session)) ServerOption {
+	return func(server *Server) {
+		server.sessionCreated = created
+	}
+}

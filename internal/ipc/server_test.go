@@ -85,6 +85,42 @@ func TestPairAndDeviceCountOverUnixSocket(t *testing.T) {
 	}
 }
 
+func TestSessionCreatedHookDoesNotRunOnRetry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daemon.sock")
+	manager := NewManager(time.Second)
+	created := make(chan string, 2)
+	server, err := Listen(path, "", "test", "mobile", manager, WithSessionCreated(func(session Session) {
+		created <- session.ID
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go server.Serve()
+	defer server.Close()
+	client := NewClient(path)
+	session, err := client.CreateSession(context.Background(), CreateRequest{Type: "gpg", Mode: "pin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := <-created; id != session.ID {
+		t.Fatalf("created ID = %q, want %q", id, session.ID)
+	}
+	if err := manager.Deliver(session.ID, 1, []byte("wrong")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.WaitSession(context.Background(), session.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.RetrySession(context.Background(), session.ID, 1, "Bad passphrase"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-created:
+		t.Fatalf("retry unexpectedly notified for %s", id)
+	default:
+	}
+}
+
 func TestListenReplacesOnlyStaleSocket(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "daemon.sock")
 	listener, err := net.Listen("unix", path)

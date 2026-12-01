@@ -22,6 +22,7 @@ type Config struct {
 	Storage  Storage  `toml:"storage"`
 	Security Security `toml:"security"`
 	Routing  Routing  `toml:"routing"`
+	Notifier Notifier `toml:"notifier"`
 }
 
 type Server struct {
@@ -51,6 +52,19 @@ type Routing struct {
 	LocalAskpass  string `toml:"local_askpass"`
 }
 
+type Notifier struct {
+	Provider string     `toml:"provider"`
+	Ntfy     NtfyConfig `toml:"ntfy"`
+}
+
+type NtfyConfig struct {
+	Server   string `toml:"server"`
+	Topic    string `toml:"topic"`
+	Token    string `toml:"token"`
+	Username string `toml:"username"`
+	Password string `toml:"password"`
+}
+
 func Default() Config {
 	return Config{
 		Server: Server{Listen: "127.0.0.1:18443", RPName: "Pinentry Mobile"},
@@ -60,6 +74,7 @@ func Default() Config {
 			PairTimeoutSec:        120,
 			MaxAuthFailuresPerMin: 10,
 		},
+		Notifier: Notifier{Ntfy: NtfyConfig{Server: "https://ntfy.sh"}},
 		Routing: Routing{
 			Mode:          "auto",
 			LocalPinentry: "/usr/bin/pinentry-gnome3",
@@ -114,6 +129,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Server.RPName == "" {
 		c.Server.RPName = defaults.Server.RPName
+	}
+	if c.Notifier.Ntfy.Server == "" {
+		c.Notifier.Ntfy.Server = defaults.Notifier.Ntfy.Server
 	}
 	if c.Security.RequestTimeoutSec == 0 {
 		c.Security.RequestTimeoutSec = defaults.Security.RequestTimeoutSec

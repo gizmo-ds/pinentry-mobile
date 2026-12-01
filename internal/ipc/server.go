@@ -17,12 +17,13 @@ import (
 )
 
 type Server struct {
-	socketPath  string
-	listener    net.Listener
-	http        *http.Server
-	closeOnce   sync.Once
-	deviceCount func() int
-	openPair    func(string) (PairTicket, error)
+	socketPath     string
+	listener       net.Listener
+	http           *http.Server
+	closeOnce      sync.Once
+	deviceCount    func() int
+	openPair       func(string) (PairTicket, error)
+	sessionCreated func(Session)
 }
 
 func Listen(socketPath, socketGroup, version, routingMode string, manager *Manager, options ...ServerOption) (*Server, error) {
@@ -103,6 +104,9 @@ func Listen(socketPath, socketGroup, version, routingMode string, manager *Manag
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
+		}
+		if s.sessionCreated != nil {
+			s.sessionCreated(created)
 		}
 		writeJSON(w, http.StatusCreated, created)
 	})

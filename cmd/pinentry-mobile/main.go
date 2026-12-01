@@ -23,6 +23,7 @@ import (
 	"github.com/gizmo-ds/pinentry-mobile/internal/daemon"
 	"github.com/gizmo-ds/pinentry-mobile/internal/desktop"
 	"github.com/gizmo-ds/pinentry-mobile/internal/ipc"
+	"github.com/gizmo-ds/pinentry-mobile/internal/notifier"
 	"github.com/gizmo-ds/pinentry-mobile/internal/pinentry"
 	"github.com/gizmo-ds/pinentry-mobile/internal/store"
 )
@@ -118,7 +119,11 @@ func runDaemon(ctx context.Context, args []string, stderr io.Writer) error {
 	manager := ipc.NewManager(requestTimeout)
 	service := daemon.NewService(manager, authService, pairs, devices, requestTimeout, cfg.Security.MaxAuthFailuresPerMin)
 	defer service.Close()
-	server, err := ipc.Listen(socketPath, cfg.Server.SocketGroup, version, cfg.Routing.Mode, manager,
+	push, err := buildNotifier(cfg.Notifier)
+	if err != nil {
+		return err
+	}
+	options := []ipc.ServerOption{
 		ipc.WithDeviceCount(func() int {
 			list, err := devices.List()
 			if err != nil {
@@ -130,7 +135,21 @@ func runDaemon(ctx context.Context, args []string, stderr io.Writer) error {
 			ticket, err := pairs.Open(name)
 			return ipc.PairTicket{PairID: ticket.PairID, URL: ticket.URL, ExpiresAt: ticket.ExpiresAt}, err
 		}),
-	)
+	}
+	if push != nil {
+		async := notifier.NewAsync(push, func(err error) {
+			fmt.Fprintf(stderr, "notification failed: %v\n", err)
+		})
+		defer async.Close()
+		options = append(options, ipc.WithSessionCreated(func(session ipc.Session) {
+			async.Notify(notifier.Event{
+				RequestID:  session.ID,
+				ApproveURL: strings.TrimRight(cfg.Server.PublicBaseURL, "/") + "/r/" + session.ID,
+				ExpiresIn:  int(requestTimeout.Seconds()),
+			})
+		}))
+	}
+	server, err := ipc.Listen(socketPath, cfg.Server.SocketGroup, version, cfg.Routing.Mode, manager, options...)
 	if err != nil {
 		return err
 	}
