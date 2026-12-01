@@ -61,13 +61,16 @@ func New(rpID, rpName string, origins []string, requirePRF bool, devices *store.
 			return nil, fmt.Errorf("RP origin %q must be an HTTPS origin", origin)
 		}
 	}
+	selection := protocol.AuthenticatorSelection{
+		ResidentKey:        protocol.ResidentKeyRequirementRequired,
+		RequireResidentKey: protocol.ResidentKeyRequired(),
+		UserVerification:   protocol.VerificationRequired,
+	}
 	instance, err := webauthn.New(&webauthn.Config{
-		RPID:          rpID,
-		RPDisplayName: rpName,
-		RPOrigins:     origins,
-		AuthenticatorSelection: protocol.AuthenticatorSelection{
-			UserVerification: protocol.VerificationRequired,
-		},
+		RPID:                   rpID,
+		RPDisplayName:          rpName,
+		RPOrigins:              origins,
+		AuthenticatorSelection: selection,
 	})
 	if err != nil {
 		return nil, err
@@ -85,7 +88,11 @@ func (s *Service) BeginPair(pairID, deviceID, name string, kPair, prfSalt []byte
 	}
 	u := user{name: "pinentry-mobile", displayName: name, credentials: credentials(devices)}
 	creation, session, err := s.webauthn.BeginRegistration(u,
-		webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{UserVerification: protocol.VerificationRequired}),
+		webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{
+			ResidentKey:        protocol.ResidentKeyRequirementRequired,
+			RequireResidentKey: protocol.ResidentKeyRequired(),
+			UserVerification:   protocol.VerificationRequired,
+		}),
 		webauthn.WithExtensions(webauthn.WithExtensionPRFSupport()),
 	)
 	if err != nil {

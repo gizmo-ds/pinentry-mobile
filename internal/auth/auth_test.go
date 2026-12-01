@@ -12,6 +12,7 @@ import (
 	pmcrypto "github.com/gizmo-ds/pinentry-mobile/internal/crypto"
 	"github.com/gizmo-ds/pinentry-mobile/internal/store"
 	"github.com/gizmo-ds/pinentry-mobile/internal/testutil/softauth"
+	"github.com/go-webauthn/webauthn/protocol"
 )
 
 func TestPairAndRuntimeAssertion(t *testing.T) {
@@ -27,6 +28,10 @@ func TestPairAndRuntimeAssertion(t *testing.T) {
 	pair, err := service.BeginPair("pair-a", "device-a", "Test Phone", bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32))
 	if err != nil {
 		t.Fatal(err)
+	}
+	sel := pair.Creation.Response.AuthenticatorSelection
+	if sel.ResidentKey != protocol.ResidentKeyRequirementRequired || sel.RequireResidentKey == nil || !*sel.RequireResidentKey {
+		t.Fatalf("unexpected authenticator selection: %+v", sel)
 	}
 	registration, err := authenticator.Register(pair.Creation.Response.Challenge, true)
 	if err != nil {
