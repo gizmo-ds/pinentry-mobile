@@ -41,7 +41,7 @@ func TestStoreLifecycleAndPermissions(t *testing.T) {
 	if err := store.Add(device); err == nil {
 		t.Fatal("expected duplicate device to fail")
 	}
-	if err := store.UpdateSignCount(device.DeviceID, 7); err != nil {
+	if err := store.UpdateAssertion(device.DeviceID, 7, true); err != nil {
 		t.Fatal(err)
 	}
 	devices, _ = store.List()

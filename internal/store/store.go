@@ -18,17 +18,21 @@ const SystemDevicesPath = "/var/lib/pinentry-mobile/devices.json"
 var ErrNotFound = errors.New("device not found")
 
 type Device struct {
-	DeviceID        string    `json:"device_id"`
-	Name            string    `json:"name"`
-	CredentialID    []byte    `json:"credential_id"`
-	PublicKey       []byte    `json:"public_key"`
-	SignCount       uint32    `json:"sign_count"`
-	PRFSalt         []byte    `json:"prf_salt"`
-	KPRF            []byte    `json:"k_prf"`
-	CreatedAt       time.Time `json:"created_at"`
-	AttestationType string    `json:"attestation_type,omitempty"`
-	BackupEligible  bool      `json:"backup_eligible,omitempty"`
-	BackupState     bool      `json:"backup_state,omitempty"`
+	DeviceID          string    `json:"device_id"`
+	Name              string    `json:"name"`
+	CredentialID      []byte    `json:"credential_id"`
+	PublicKey         []byte    `json:"public_key"`
+	SignCount         uint32    `json:"sign_count"`
+	PRFSalt           []byte    `json:"prf_salt"`
+	KPRF              []byte    `json:"k_prf"`
+	CreatedAt         time.Time `json:"created_at"`
+	AttestationType   string    `json:"attestation_type,omitempty"`
+	AttestationFormat string    `json:"attestation_format,omitempty"`
+	UserPresent       bool      `json:"user_present,omitempty"`
+	UserVerified      bool      `json:"user_verified,omitempty"`
+	BackupEligible    bool      `json:"backup_eligible,omitempty"`
+	BackupState       bool      `json:"backup_state,omitempty"`
+	PRFEnabled        bool      `json:"prf_enabled,omitempty"`
 }
 
 type Store struct {
@@ -100,7 +104,7 @@ func (s *Store) Add(device Device) error {
 	return s.writeLocked(devices)
 }
 
-func (s *Store) UpdateSignCount(id string, count uint32) error {
+func (s *Store) UpdateAssertion(id string, count uint32, backupState bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	devices, err := s.readLocked()
@@ -110,6 +114,7 @@ func (s *Store) UpdateSignCount(id string, count uint32) error {
 	for i := range devices.Devices {
 		if devices.Devices[i].DeviceID == id {
 			devices.Devices[i].SignCount = count
+			devices.Devices[i].BackupState = backupState
 			return s.writeLocked(devices)
 		}
 	}
