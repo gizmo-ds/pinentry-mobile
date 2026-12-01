@@ -181,7 +181,13 @@ func (r *runner) checkDaemon(ctx context.Context) {
 	defer cancel()
 	health, err := ipc.NewClient(socketPath).Health(requestCtx)
 	if err != nil {
-		r.add("Daemon 与 UDS", Fail, fmt.Sprintf("IPC health 失败: %v", err), r.systemctlFix("restart"))
+		detail := fmt.Sprintf("IPC health 失败: %v", err)
+		fix := r.systemctlFix("restart")
+		if peerResetHint(r.cfg.Server.SocketGroup, err) {
+			detail += "；跨 UID 客户端可能无法完成 /proc/<pid>/exe 校验"
+			fix = "使用已验证的同 UID 用户态部署；跨 UID 需要新的不削弱身份的认证方案，重启无效"
+		}
+		r.add("Daemon 与 UDS", Fail, detail, fix)
 		return
 	}
 	state := "unknown"
@@ -194,6 +200,10 @@ func (r *runner) checkDaemon(ctx context.Context) {
 		state = strings.TrimSpace(string(output))
 	}
 	r.add("Daemon 与 UDS", Pass, fmt.Sprintf("%s 响应正常；%d 台设备；systemd=%s", filepath.Base(socketPath), health.DeviceCount, state), "")
+}
+
+func peerResetHint(socketGroup string, err error) bool {
+	return socketGroup != "" && err != nil && strings.Contains(err.Error(), "reset by peer")
 }
 
 func (r *runner) systemctlFix(action string) string {
