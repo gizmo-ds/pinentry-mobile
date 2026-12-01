@@ -27,7 +27,9 @@ sudo make install
 
 复制 `deploy/config.example.toml` 并修改域名、Origin、ntfy topic 和认证信息。`rp_origins`、`public_base_url` 必须是 `rp_id` 同根域的 HTTPS 地址。
 
-## 方式 A：专用低权限账号（推荐）
+## 方式 A：专用低权限账号（需同 UID 客户端）
+
+**限制**：Daemon 通过 `SO_PEERCRED` 和 `/proc/<pid>/exe` 校验客户端可执行路径。Linux 内核 ptrace 权限限制导致不同 UID 进程间无法读取 `/proc/<pid>/exe`，连接会被拒绝并记录 "connection reset by peer"。若需专用账号隔离，所有 `pinentry-mobile` 进程（daemon/shim）必须运行在同一 UID 下（如都在 `pinentry-mobile` 账号），或使用方式 B 的用户态部署。跨 UID 组成员访问不可在当前架构安全实现。
 
 ```bash
 sudo useradd --system --no-create-home --shell /sbin/nologin pinentry-mobile
@@ -41,7 +43,7 @@ sudo install -m 0600 -o pinentry-mobile -g pinentry-mobile deploy/config.example
 ```toml
 [server]
 socket_path = "/run/pinentry-mobile/daemon.sock"
-socket_group = "<日常用户组>"
+socket_group = ""  # 保持空；0660 组权限可连接 Socket，但跨 UID 客户端仍被应用层对端校验拒绝
 ```
 
 启动系统服务：
@@ -49,7 +51,8 @@ socket_group = "<日常用户组>"
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now pinentry-mobile
-pinentry-mobile doctor
+# 若 doctor 因跨 UID 失败，改用方式 B
+sudo -u pinentry-mobile pinentry-mobile doctor
 ```
 
 配对和设备管理使用 Daemon 身份，避免日常账号读取 `K_prf`：
@@ -60,9 +63,11 @@ sudo -u pinentry-mobile pinentry-mobile devices list
 sudo -u pinentry-mobile pinentry-mobile devices revoke <device_id>
 ```
 
+**若 `pinentry-mobile doctor` 提示跨 UID 限制**，当前架构无法在不削弱认证的前提下绕过。生产可用方案：使用方式 B（用户态，同 UID），或在专用账号下运行所有相关进程。
+
 Runtime 目录使用 0755 仅用于遍历；实际 UDS 由 `socket_group` 和 0660 限制。设备文件与目录不放在该 Runtime 目录。系统单元额外禁止 `capset`，避免 systemd 262 在沙盒初始化时尝试保留 `CAP_SYS_ADMIN`；Daemon 不需要修改进程 capability。
 
-## 方式 B：用户态服务
+## 方式 B：用户态服务（Fedora 45 实测可用）
 
 ```bash
 install -d -m 0700 ~/.config/pinentry-mobile
@@ -79,7 +84,7 @@ pinentry-mobile doctor
 - 设备：`~/.local/share/pinentry-mobile/devices.json`（0600）
 - UDS：`$XDG_RUNTIME_DIR/pinentry-mobile/daemon.sock`（0600）
 
-用户级 systemd 在启用 `PrivateTmp`、`ProtectSystem`、`ProtectKernelTunables` 或 `ProtectControlGroups` 时可能隐式创建 user namespace，导致 Daemon 无法读取同 UID 客户端的 `/proc/<pid>/exe`。为保持 `SO_PEERCRED` 对端校验，用户单元不使用这些指令；需要完整文件系统沙盒时优先使用系统级专用账号单元。
+用户级 systemd 在启用 `PrivateTmp`、`ProtectSystem`、`ProtectKernelTunables` 或 `ProtectControlGroups` 时可能隐式创建 user namespace，导致 Daemon 无法读取同 UID 客户端的 `/proc/<pid>/exe`。为保持 `SO_PEERCRED` 对端校验，用户单元不使用这些指令；需要完整文件系统沙盒时优先使用系统级专用账号单元（方式 A，需所有进程同 UID）。
 
 ## GPG 与 SSH 正常入口
 
@@ -126,6 +131,8 @@ pinentry-mobile doctor --test-notify  # 仅显式执行时发送诊断通知
 ```
 
 Doctor 依次检查配置/设备、Daemon/UDS、GPG、SSH、分流和公网入口。Fedora 的 OpenSSH `ssh-agent` 可能因 non-dumpable 保护而禁止同 UID 读取 `/proc/<pid>/environ`；此时 Doctor 返回 **WARN/未核实**，不会把权限限制误报为错误配置。使用真实 `ssh-add -c` 行为测试补足该证据。
+
+**跨 UID 场景**：当 `socket_group` 配置非空且 Daemon IPC 失败并包含 "reset by peer" 时，Doctor 会提示客户端可能因 `/proc/<pid>/exe` 校验失败被拒绝，建议使用同 UID 部署或重新设计认证方案。
 
 Daemon 不记录 HTTP Body、口令或设备密钥。可用 `journalctl --user -u pinentry-mobile` 或系统日志检查，但不要把真实设备文件或通知 token 粘贴到报告中。
 
