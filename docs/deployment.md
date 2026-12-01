@@ -79,6 +79,8 @@ pinentry-mobile doctor
 - 设备：`~/.local/share/pinentry-mobile/devices.json`（0600）
 - UDS：`$XDG_RUNTIME_DIR/pinentry-mobile/daemon.sock`（0600）
 
+用户级 systemd 在启用 `PrivateTmp`、`ProtectSystem`、`ProtectKernelTunables` 或 `ProtectControlGroups` 时可能隐式创建 user namespace，导致 Daemon 无法读取同 UID 客户端的 `/proc/<pid>/exe`。为保持 `SO_PEERCRED` 对端校验，用户单元不使用这些指令；需要完整文件系统沙盒时优先使用系统级专用账号单元。
+
 ## GPG 与 SSH 正常入口
 
 `~/.gnupg/gpg-agent.conf`：
