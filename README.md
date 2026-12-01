@@ -23,5 +23,5 @@ pinentry-mobile askpass
 ```
 
 - [Fedora 部署、GPG/SSH 配置与真机验收](docs/deployment.md)
-- [配置模板](deploy/config.example.toml)
+- 配置模板：[服务端 daemon.toml](deploy/daemon.example.toml) · [客户端 client.toml](deploy/client.example.toml)
 - 许可证：[MIT](LICENSE)
