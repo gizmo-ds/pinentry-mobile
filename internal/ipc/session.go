@@ -41,6 +41,9 @@ func (m *Manager) Create(req CreateRequest) (Session, error) {
 	if req.Mode != "pin" && req.Mode != "confirm" {
 		return Session{}, errors.New("mode must be pin or confirm")
 	}
+	if req.CreatedAt.IsZero() {
+		req.CreatedAt = time.Now().UTC()
+	}
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return Session{}, fmt.Errorf("generate session id: %w", err)

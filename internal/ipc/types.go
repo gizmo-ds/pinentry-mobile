@@ -1,5 +1,7 @@
 package ipc
 
+import "time"
+
 type CreateRequest struct {
 	Type           string       `json:"type"`
 	Mode           string       `json:"mode"`
@@ -7,6 +9,7 @@ type CreateRequest struct {
 	BestEffortProc ProcInfo     `json:"best_effort_proc"`
 	VaultKeyID     string       `json:"vault_key_id,omitempty"`
 	ErrorMsg       string       `json:"error_msg,omitempty"`
+	CreatedAt      time.Time    `json:"created_at,omitempty"`
 }
 
 type VerifiedInfo struct {
