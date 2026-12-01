@@ -60,7 +60,7 @@ sudo -u pinentry-mobile pinentry-mobile devices list
 sudo -u pinentry-mobile pinentry-mobile devices revoke <device_id>
 ```
 
-Runtime 目录使用 0755 仅用于遍历；实际 UDS 由 `socket_group` 和 0660 限制。设备文件与目录不放在该 Runtime 目录。
+Runtime 目录使用 0755 仅用于遍历；实际 UDS 由 `socket_group` 和 0660 限制。设备文件与目录不放在该 Runtime 目录。系统单元额外禁止 `capset`，避免 systemd 262 在沙盒初始化时尝试保留 `CAP_SYS_ADMIN`；Daemon 不需要修改进程 capability。
 
 ## 方式 B：用户态服务
 

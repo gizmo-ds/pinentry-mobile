@@ -23,7 +23,7 @@ func TestSystemUnitRetainsHardening(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{"User=pinentry-mobile", "ProtectHome=yes", "ProtectSystem=strict", "NoNewPrivileges=yes", "RuntimeDirectory=pinentry-mobile", "StateDirectory=pinentry-mobile"} {
+	for _, expected := range []string{"User=pinentry-mobile", "ProtectHome=yes", "ProtectSystem=strict", "NoNewPrivileges=yes", "RuntimeDirectory=pinentry-mobile", "StateDirectory=pinentry-mobile", "SystemCallFilter=~capset"} {
 		if !strings.Contains(string(data), expected) {
 			t.Fatalf("system unit is missing %s", expected)
 		}
