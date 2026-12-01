@@ -80,6 +80,16 @@ func TestResolveSocketPathPriority(t *testing.T) {
 	}
 }
 
+func TestExampleConfig(t *testing.T) {
+	cfg, _, err := Load("../../deploy/config.example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.RPID != "example.com" || cfg.Notifier.Provider != "ntfy" || !cfg.Security.RequirePRF {
+		t.Fatalf("unexpected example config: %+v", cfg)
+	}
+}
+
 func TestResolveSocketPathRejectsRelativePath(t *testing.T) {
 	if _, err := ResolveSocketPath("relative.sock", "", ""); err == nil {
 		t.Fatal("expected relative socket path to fail")
