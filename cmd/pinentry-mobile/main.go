@@ -6,19 +6,25 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/gizmo-ds/pinentry-mobile/internal/askpass"
+	"github.com/gizmo-ds/pinentry-mobile/internal/auth"
 	"github.com/gizmo-ds/pinentry-mobile/internal/config"
+	"github.com/gizmo-ds/pinentry-mobile/internal/daemon"
 	"github.com/gizmo-ds/pinentry-mobile/internal/desktop"
 	"github.com/gizmo-ds/pinentry-mobile/internal/ipc"
 	"github.com/gizmo-ds/pinentry-mobile/internal/pinentry"
+	"github.com/gizmo-ds/pinentry-mobile/internal/store"
 )
 
 const version = "dev"
@@ -90,23 +96,75 @@ func runDaemon(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	manager := ipc.NewManager(time.Duration(cfg.Security.RequestTimeoutSec) * time.Second)
-	server, err := ipc.Listen(socketPath, cfg.Server.SocketGroup, version, cfg.Routing.Mode, manager)
+	devicesPath, err := store.ResolvePath(cfg.Storage.DevicesFile, sourcePath)
+	if err != nil {
+		return err
+	}
+	devices := store.New(devicesPath)
+	authService, err := auth.New(cfg.Server.RPID, cfg.Server.RPName, cfg.Server.RPOrigins, cfg.Security.RequirePRF, devices)
+	if err != nil {
+		return err
+	}
+	pairTimeout := time.Duration(cfg.Security.PairTimeoutSec) * time.Second
+	pairs, err := daemon.NewPairManager(authService, cfg.Server.PublicBaseURL, pairTimeout)
+	if err != nil {
+		return err
+	}
+	requestTimeout := time.Duration(cfg.Security.RequestTimeoutSec) * time.Second
+	manager := ipc.NewManager(requestTimeout)
+	service := daemon.NewService(manager, authService, pairs, devices, requestTimeout, cfg.Security.MaxAuthFailuresPerMin)
+	defer service.Close()
+	server, err := ipc.Listen(socketPath, cfg.Server.SocketGroup, version, cfg.Routing.Mode, manager,
+		ipc.WithDeviceCount(func() int {
+			list, err := devices.List()
+			if err != nil {
+				return 0
+			}
+			return len(list)
+		}),
+		ipc.WithPairOpener(func(name string) (ipc.PairTicket, error) {
+			ticket, err := pairs.Open(name)
+			return ipc.PairTicket{PairID: ticket.PairID, URL: ticket.URL, ExpiresAt: ticket.ExpiresAt}, err
+		}),
+	)
 	if err != nil {
 		return err
 	}
 	defer server.Close()
-	fmt.Fprintf(stderr, "pinentry-mobile daemon listening on %s\n", socketPath)
-	serveResult := make(chan error, 1)
-	go func() { serveResult <- server.Serve() }()
-	select {
-	case <-ctx.Done():
-		server.Close()
-		<-serveResult
-		return nil
-	case err := <-serveResult:
+	listener, err := net.Listen("tcp", cfg.Server.Listen)
+	if err != nil {
 		return err
 	}
+	publicServer := &http.Server{Handler: service.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	defer publicServer.Close()
+	fmt.Fprintf(stderr, "pinentry-mobile daemon listening on %s and %s\n", socketPath, listener.Addr())
+
+	serveResult := make(chan error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		serveResult <- server.Serve()
+	}()
+	go func() {
+		defer wg.Done()
+		err := publicServer.Serve(listener)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+		serveResult <- err
+	}()
+	var serveErr error
+	select {
+	case <-ctx.Done():
+	case err := <-serveResult:
+		serveErr = err
+	}
+	server.Close()
+	publicServer.Close()
+	service.Close()
+	wg.Wait()
+	return serveErr
 }
 
 func runPinentry(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {

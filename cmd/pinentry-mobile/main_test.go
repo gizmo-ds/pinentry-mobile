@@ -35,7 +35,8 @@ func TestExecuteUsageAndInformationPrompt(t *testing.T) {
 func TestDaemonAndPinentryOverUDS(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "daemon.sock")
 	path := filepath.Join(t.TempDir(), "config.toml")
-	contents := fmt.Sprintf("[server]\nsocket_path = %q\n[security]\nrequest_timeout_sec = 1\n[routing]\nmode = \"mobile\"\n", socket)
+	devices := filepath.Join(t.TempDir(), "devices.json")
+	contents := fmt.Sprintf("[server]\nlisten = \"127.0.0.1:0\"\nsocket_path = %q\nrp_id = \"example.com\"\nrp_origins = [\"https://pin.example.com\"]\npublic_base_url = \"https://pin.example.com\"\n[storage]\ndevices_file = %q\n[security]\nrequest_timeout_sec = 1\n[routing]\nmode = \"mobile\"\n", socket, devices)
 	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
