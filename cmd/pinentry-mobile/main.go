@@ -46,7 +46,7 @@ func execute(ctx context.Context, argv0 string, args []string, stdin io.Reader, 
 		command = "askpass"
 	} else if len(args) > 0 {
 		switch args[0] {
-		case "daemon", "pinentry", "askpass":
+		case "daemon", "pinentry", "askpass", "pair", "devices":
 			command = args[0]
 			args = args[1:]
 		case "help", "--help", "-h":
@@ -69,6 +69,10 @@ func execute(ctx context.Context, argv0 string, args []string, stdin io.Reader, 
 		err = runPinentry(ctx, args, stdin, stdout, stderr)
 	case "askpass":
 		err = runAskpass(ctx, args, stdout, stderr)
+	case "pair":
+		err = runPair(ctx, args, stdout, stderr)
+	case "devices":
+		err = runDevices(args, stdout, stderr)
 	}
 	if errors.Is(err, askpass.ErrRejected) {
 		return 1
@@ -239,5 +243,5 @@ func execNative(path string, args []string) error {
 }
 
 func printUsage(output io.Writer) {
-	fmt.Fprintln(output, "usage: pinentry-mobile <daemon|pinentry|askpass> [--config PATH] [--socket PATH]")
+	fmt.Fprintln(output, "usage: pinentry-mobile <daemon|pinentry|askpass|pair|devices> [--config PATH] [--socket PATH]")
 }
