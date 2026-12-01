@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gizmo-ds/pinentry-mobile/internal/ipc"
 )
@@ -135,5 +139,82 @@ func TestSetErrorFollowedByByeDoesNotRetry(t *testing.T) {
 	}
 	if client.closes != 1 {
 		t.Fatalf("close calls = %d, want 1", client.closes)
+	}
+}
+
+func TestGnuPGOwnerFormatAndKeyInfoClear(t *testing.T) {
+	client := &fakeClient{results: []ipc.WaitResult{{Status: ipc.StatusApproved, PIN: []byte("x")}}}
+	input := fmt.Sprintf("OPTION owner=%d/1000 tower\nSETKEYINFO n/%s\nSETKEYINFO --clear\nGETPIN\nBYE\n", os.Getpid(), strings.Repeat("ab", 20))
+	var output bytes.Buffer
+	if err := Run(context.Background(), strings.NewReader(input), &output, client); err != nil {
+		t.Fatal(err)
+	}
+	created := client.creates[0]
+	if created.BestEffortProc.PID != os.Getpid() || created.BestEffortProc.Command == "" {
+		t.Fatalf("process info = %+v", created.BestEffortProc)
+	}
+	if created.VerifiedInfo.KeyInfo != "" || created.VerifiedInfo.Keygrip != "" {
+		t.Fatalf("--clear left key info behind: %+v", created.VerifiedInfo)
+	}
+}
+
+func TestCancellationInterruptsBlockedInput(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, reader, io.Discard, &fakeClient{}) }()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected cancellation error")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Run did not return after cancellation")
+	}
+}
+
+func writeFakeLocalPinentry(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "local-pinentry")
+	script := "#!/bin/sh\necho 'OK local ready'\nwhile IFS= read -r line; do\n case \"$line\" in\n  GETPIN) printf 'D local-pin\\nOK\\n';;\n  BYE) echo 'OK bye'; exit 0;;\n  *) echo OK;;\n esac\ndone\n"
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRunWithFallbackUsesLocalPinentryWhenOwnerDoesNotForceMobile(t *testing.T) {
+	client := &fakeClient{}
+	input := fmt.Sprintf("OPTION owner=%d/1000 host\nSETDESC Sign\nGETPIN\nBYE\n", os.Getpid())
+	var output bytes.Buffer
+	if err := RunWithFallback(context.Background(), strings.NewReader(input), &output, client, writeFakeLocalPinentry(t)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "D local-pin\nOK\n") || !strings.Contains(output.String(), "OK bye") {
+		t.Fatalf("fallback output = %q", output.String())
+	}
+	if len(client.creates) != 0 {
+		t.Fatalf("mobile session was created during local fallback: %+v", client.creates)
+	}
+}
+
+func TestRunWithFallbackStaysMobileWhenOwnerEnvForcesIt(t *testing.T) {
+	owner := exec.Command("sleep", "30")
+	owner.Env = append(os.Environ(), "PINENTRY_MOBILE_FORCE=1")
+	if err := owner.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { owner.Process.Kill(); owner.Wait() }()
+	client := &fakeClient{results: []ipc.WaitResult{{Status: ipc.StatusApproved, PIN: []byte("phone-pin")}}}
+	input := fmt.Sprintf("OPTION owner=%d/1000 host\nGETPIN\nBYE\n", owner.Process.Pid)
+	var output bytes.Buffer
+	if err := RunWithFallback(context.Background(), strings.NewReader(input), &output, client, writeFakeLocalPinentry(t)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "D phone-pin\nOK\n") || len(client.creates) != 1 {
+		t.Fatalf("forced-mobile output = %q, creates = %d", output.String(), len(client.creates))
 	}
 }

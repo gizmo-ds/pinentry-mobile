@@ -3,6 +3,7 @@ package pinentry
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -30,6 +31,10 @@ type notifyingGPGClient struct {
 func (c notifyingGPGClient) CreateSession(ctx context.Context, req ipc.CreateRequest) (ipc.Session, error) {
 	session, err := c.Client.CreateSession(ctx, req)
 	if err == nil {
+		proc, _ := json.Marshal(req.BestEffortProc)
+		err = os.WriteFile(c.sessionFile+".proc", proc, 0o600)
+	}
+	if err == nil {
 		err = os.WriteFile(c.sessionFile, []byte(session.ID), 0o600)
 	}
 	return session, err
@@ -40,7 +45,8 @@ func TestGPGAssuanHelper(t *testing.T) {
 		return
 	}
 	client := notifyingGPGClient{Client: ipc.NewClient(os.Getenv(helperSocketEnv)), sessionFile: os.Getenv(helperFileEnv)}
-	err := Run(context.Background(), os.Stdin, os.Stdout, client)
+	// The local fallback does not exist: reaching it would fail the signature, proving mobile routing.
+	err := RunWithFallback(context.Background(), os.Stdin, os.Stdout, client, "/nonexistent/local-pinentry")
 	client.CloseIdleConnections()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -81,7 +87,7 @@ func TestGPGClearSignThroughUDS(t *testing.T) {
 	})
 
 	manager := ipc.NewManager(10 * time.Second)
-	server, err := ipc.Listen(socket, "", "test", "mobile", manager)
+	server, err := ipc.Listen(socket, "", "test", manager)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,11 +105,13 @@ func TestGPGClearSignThroughUDS(t *testing.T) {
 	}
 	for attempt := 1; attempt <= 2; attempt++ {
 		os.Remove(sessionFile)
+		os.Remove(sessionFile + ".proc")
 		approved := make(chan error, 1)
 		go func() { approved <- approveGPGSession(manager, sessionFile) }()
 		signature := filepath.Join(t.TempDir(), "message.asc")
 		command = exec.Command(gpg, "--batch", "--no-tty", "--yes", "--local-user", "M1 Test", "--output", signature, "--clearsign", input)
-		command.Env = env
+		// gpg-agent was started earlier without this variable; only gpg itself carries it.
+		command.Env = append(append([]string(nil), env...), "PINENTRY_MOBILE_FORCE=1")
 		var stderr bytes.Buffer
 		command.Stderr = &stderr
 		runErr := command.Run()
@@ -116,6 +124,10 @@ func TestGPGClearSignThroughUDS(t *testing.T) {
 		}
 		if data, err := os.ReadFile(signature); err != nil || !bytes.Contains(data, []byte("BEGIN PGP SIGNED MESSAGE")) {
 			t.Fatalf("clearsign attempt %d did not produce a signature: %v", attempt, err)
+		}
+		var proc ipc.ProcInfo
+		if data, err := os.ReadFile(sessionFile + ".proc"); err != nil || json.Unmarshal(data, &proc) != nil || proc.PID <= 0 || !strings.Contains(proc.Command, "gpg") {
+			t.Fatalf("attempt %d best-effort process = %+v, %v", attempt, proc, err)
 		}
 	}
 }
