@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gizmo-ds/pinentry-mobile/internal/notifier"
@@ -47,7 +49,7 @@ func (n *Notifier) Send(ctx context.Context, event notifier.Event) error {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(body))
 	if err != nil {
-		return err
+		return errors.New("build ntfy request: invalid server or topic")
 	}
 	req.Header.Set("Title", title)
 	req.Header.Set("Priority", "high")
@@ -60,7 +62,8 @@ func (n *Notifier) Send(ctx context.Context, event notifier.Event) error {
 	}
 	response, err := n.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("send ntfy notification: %w", err)
+		// Never wrap err: *url.Error embeds the full URL, including the secret topic.
+		return fmt.Errorf("send ntfy notification: %s", transportCategory(err))
 	}
 	defer response.Body.Close()
 	io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
@@ -68,4 +71,17 @@ func (n *Notifier) Send(ctx context.Context, event notifier.Event) error {
 		return fmt.Errorf("ntfy returned %s", response.Status)
 	}
 	return nil
+}
+
+func transportCategory(err error) string {
+	var netErr net.Error
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "timeout"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
+	}
+	return "transport error"
 }

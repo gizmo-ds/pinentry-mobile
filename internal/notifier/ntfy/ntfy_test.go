@@ -62,3 +62,19 @@ func TestSendBasicAuthAndHTTPError(t *testing.T) {
 		t.Fatal("expected HTTP error to be returned")
 	}
 }
+
+func TestTransportErrorDoesNotLeakTopicOrToken(t *testing.T) {
+	client := New(Config{Server: "http://127.0.0.1:1", Topic: "secret-topic-value", Token: "secret-token-value"})
+	err := client.Send(context.Background(), notifier.Event{ApproveURL: "https://pin.example.com/r/request-a"})
+	if err == nil {
+		t.Fatal("expected unreachable endpoint to fail")
+	}
+	for _, secret := range []string{"secret-topic-value", "secret-token-value", "127.0.0.1"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("error leaks %q: %v", secret, err)
+		}
+	}
+	if !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("error = %v, want connection refused category", err)
+	}
+}
