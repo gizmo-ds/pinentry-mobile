@@ -22,12 +22,13 @@ type Manager struct {
 }
 
 type approvalSession struct {
-	request CreateRequest
-	attempt int
-	state   string
-	result  WaitResult
-	ready   chan struct{}
-	timer   *time.Timer
+	request   CreateRequest
+	attempt   int
+	state     string
+	result    WaitResult
+	ready     chan struct{}
+	timer     *time.Timer
+	expiresAt time.Time
 }
 
 func NewManager(timeout time.Duration) *Manager {
@@ -49,10 +50,11 @@ func (m *Manager) Create(req CreateRequest) (Session, error) {
 		return Session{}, fmt.Errorf("generate session id: %w", err)
 	}
 	s := &approvalSession{
-		request: req,
-		attempt: 1,
-		state:   "pending",
-		ready:   make(chan struct{}),
+		request:   req,
+		attempt:   1,
+		state:     "pending",
+		ready:     make(chan struct{}),
+		expiresAt: time.Now().Add(m.timeout),
 	}
 	id := hex.EncodeToString(raw[:])
 	m.mu.Lock()
@@ -136,6 +138,7 @@ func (m *Manager) Retry(id string, attempt int, errorMsg string) (Session, error
 	s.state = "pending"
 	s.request.ErrorMsg = errorMsg
 	s.ready = make(chan struct{})
+	s.expiresAt = time.Now().Add(m.timeout)
 	attempt = s.attempt
 	s.timer = time.AfterFunc(m.timeout, func() { m.expire(id, s, attempt) })
 	return Session{ID: id, AttemptNo: attempt}, nil
@@ -179,7 +182,7 @@ func (m *Manager) Status(id string) (SessionStatus, error) {
 	if !ok {
 		return SessionStatus{}, ErrNotFound
 	}
-	return SessionStatus{State: s.state, AttemptNo: s.attempt, ErrorMsg: s.request.ErrorMsg}, nil
+	return SessionStatus{State: s.state, AttemptNo: s.attempt, ErrorMsg: s.request.ErrorMsg, ExpiresAt: s.expiresAt}, nil
 }
 
 func (m *Manager) getAttemptLocked(id string, attempt int) (*approvalSession, error) {

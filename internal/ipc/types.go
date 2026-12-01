@@ -47,9 +47,10 @@ type RetryRequest struct {
 }
 
 type SessionStatus struct {
-	State     string `json:"state"`
-	AttemptNo int    `json:"attempt_no"`
-	ErrorMsg  string `json:"error_msg,omitempty"`
+	State     string    `json:"state"`
+	AttemptNo int       `json:"attempt_no"`
+	ErrorMsg  string    `json:"error_msg,omitempty"`
+	ExpiresAt time.Time `json:"expires_at,omitempty"`
 }
 
 type Health struct {

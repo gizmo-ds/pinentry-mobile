@@ -1,13 +1,14 @@
 package daemon
 
 import (
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"strings"
 
 	"github.com/gizmo-ds/pinentry-mobile/internal/auth"
 	pmcrypto "github.com/gizmo-ds/pinentry-mobile/internal/crypto"
@@ -58,9 +59,8 @@ func (s *Service) pairPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	boot, _ := json.Marshal(map[string]string{"pair_id": pairID})
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'")
-	io.WriteString(w, web.Pair(boot))
+	writeHTML(w, r, web.Pair(boot))
 }
 
 func (s *Service) pairBegin(w http.ResponseWriter, r *http.Request) {
@@ -110,7 +110,7 @@ func (s *Service) pairFinish(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) requestPage(w http.ResponseWriter, r *http.Request) {
-	request, err := s.beginRequest(r.PathValue("id"))
+	request, sessionStatus, err := s.beginRequest(r.PathValue("id"))
 	if errors.Is(err, auth.ErrNoDevices) {
 		writeError(w, http.StatusServiceUnavailable, "no paired devices")
 		return
@@ -122,10 +122,11 @@ func (s *Service) requestPage(w http.ResponseWriter, r *http.Request) {
 	boot, _ := json.Marshal(map[string]any{
 		"request_id": r.PathValue("id"),
 		"assertion":  request.Options,
+		"expires_at": sessionStatus.ExpiresAt,
 	})
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'")
-	fmt.Fprintf(w, "<!doctype html><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>Pinentry Mobile</title><script id=boot type=application/json>%s</script>", boot)
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'")
+	writeHTML(w, r, web.Approve(boot))
 }
 
 func (s *Service) requestAuthFinish(w http.ResponseWriter, r *http.Request) {
@@ -238,6 +239,18 @@ func clientIP(r *http.Request) string {
 
 func viewToken(r *http.Request) string {
 	return r.Header.Get("X-View-Token")
+}
+
+func writeHTML(w http.ResponseWriter, r *http.Request, page string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		w.Header().Set("Content-Encoding", "gzip")
+		writer := gzip.NewWriter(w)
+		io.WriteString(writer, page)
+		writer.Close()
+		return
+	}
+	io.WriteString(w, page)
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, destination any) bool {

@@ -55,9 +55,10 @@ type submitPayload struct {
 }
 
 type statusResult struct {
-	Status    string `json:"status"`
-	AttemptNo int    `json:"attempt_no"`
-	ErrorMsg  string `json:"error_msg,omitempty"`
+	Status    string    `json:"status"`
+	AttemptNo int       `json:"attempt_no"`
+	ErrorMsg  string    `json:"error_msg,omitempty"`
+	ExpiresAt time.Time `json:"expires_at,omitempty"`
 }
 
 func NewService(sessions *ipc.Manager, authService *auth.Service, pairs *PairManager, devices *store.Store, timeout time.Duration, maxFailures int) *Service {
@@ -79,10 +80,10 @@ func (s *Service) Close() {
 	s.mu.Unlock()
 }
 
-func (s *Service) beginRequest(requestID string) (*auth.Request, error) {
+func (s *Service) beginRequest(requestID string) (*auth.Request, ipc.SessionStatus, error) {
 	status, err := s.sessions.Status(requestID)
 	if err != nil || (status.State != "pending" && status.State != "delivered") {
-		return nil, ErrNotFound
+		return nil, status, ErrNotFound
 	}
 	state := s.state(requestID)
 	state.mu.Lock()
@@ -90,11 +91,11 @@ func (s *Service) beginRequest(requestID string) (*auth.Request, error) {
 	if state.authRequest == nil {
 		request, err := s.auth.BeginRequest()
 		if err != nil {
-			return nil, err
+			return nil, status, err
 		}
 		state.authRequest = request
 	}
-	return state.authRequest, nil
+	return state.authRequest, status, nil
 }
 
 func (s *Service) finishAuthentication(requestID string, assertion []byte) (authResult, error) {
@@ -223,7 +224,7 @@ func (s *Service) status(requestID, token string) (statusResult, error) {
 	if err != nil {
 		return statusResult{}, err
 	}
-	result := statusResult{AttemptNo: status.AttemptNo}
+	result := statusResult{AttemptNo: status.AttemptNo, ExpiresAt: status.ExpiresAt}
 	switch status.State {
 	case "pending":
 		result.Status = "pending"

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -203,6 +204,24 @@ func TestEncryptedConfirmation(t *testing.T) {
 	}
 }
 
+func TestWriteHTMLGzip(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/r/test", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	response := httptest.NewRecorder()
+	writeHTML(response, req, "<!doctype html><title>test</title>")
+	if response.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatal("HTML response was not gzipped")
+	}
+	reader, err := gzip.NewReader(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plaintext, err := io.ReadAll(reader)
+	if err != nil || string(plaintext) != "<!doctype html><title>test</title>" {
+		t.Fatalf("gzip HTML = %q, %v", plaintext, err)
+	}
+}
+
 func TestFailureRateLimit(t *testing.T) {
 	daemon := newTestDaemon(t, time.Second, 2)
 	for i, want := range []int{http.StatusNotFound, http.StatusNotFound, http.StatusTooManyRequests} {
@@ -288,7 +307,7 @@ func getBoot(t *testing.T, daemon *testDaemon, requestID string) ([]byte, bootDa
 	if status != http.StatusOK {
 		t.Fatalf("GET /r = %d: %s", status, body)
 	}
-	start := bytes.Index(body, []byte("<script id=boot type=application/json>")) + len("<script id=boot type=application/json>")
+	start := bytes.Index(body, []byte(`<script id="boot" type="application/json">`)) + len(`<script id="boot" type="application/json">`)
 	end := bytes.Index(body[start:], []byte("</script>")) + start
 	var boot bootData
 	if err := json.Unmarshal(body[start:end], &boot); err != nil {

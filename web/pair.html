@@ -7,18 +7,19 @@ const raw=s=>{s=s.replace(/-/g,'+').replace(/_/g,'/');let b=atob(s+'='.repeat((4
 const post=async(p,v)=>{let r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(v)}),b=await r.json();if(!r.ok)throw Error(b.error||'请求失败');return b};
 const reg=c=>({id:c.id,rawId:b64(c.rawId),type:c.type,response:{clientDataJSON:b64(c.response.clientDataJSON),attestationObject:b64(c.response.attestationObject)},clientExtensionResults:{prf:{enabled:true}}});
 const assertion=c=>{let v={id:c.id,rawId:b64(c.rawId),type:c.type,response:{clientDataJSON:b64(c.response.clientDataJSON),authenticatorData:b64(c.response.authenticatorData),signature:b64(c.response.signature)},clientExtensionResults:{}};if(c.response.userHandle)v.response.userHandle=b64(c.response.userHandle);return v};
-const pairID=JSON.parse($('boot').textContent).pair_id,secret=location.hash.slice(1);history.replaceState(null,'',location.pathname+location.search);
+const pairID=JSON.parse($('boot').textContent).pair_id,secret=location.hash.slice(1);let kprf;history.replaceState(null,'',location.pathname+location.search);
 button.onclick=async()=>{button.disabled=true;status.className='';status.textContent='等待系统 Passkey 提示…';try{
 let b=await post('/api/pair/begin',{pair_id:pairID});
 let credential=await navigator.credentials.create({publicKey:PublicKeyCredential.parseCreationOptionsFromJSON(b.creation.publicKey)});
 if(credential.getClientExtensionResults().prf?.enabled!==true)throw Error('此认证器未启用完整 PRF。请选择 Google 密码管理器（Pixel）或 Apple 密码（iPhone），不要选择 Bitwarden。');
 b=await post('/api/pair/begin',{pair_id:pairID,credential_id:credential.id});
 let proof=await navigator.credentials.get({publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(b.assertion.publicKey)}),result=proof.getClientExtensionResults().prf?.results?.first;
-if(!result)throw Error('无法取得 PRF 结果，请改用系统密码管理器。');
+if(!result)throw Error('无法取得 PRF 结果，请改用系统密码管理器。');kprf=new Uint8Array(result.slice(0));
 let key=await crypto.subtle.importKey('raw',raw(secret),'AES-GCM',false,['encrypt']),iv=crypto.getRandomValues(new Uint8Array(12));
-let encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode('pair:'+pairID)},key,result);
+let encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode('pair:'+pairID)},key,kprf);
 await post('/api/pair/finish',{pair_id:pairID,registration:reg(credential),assertion:assertion(proof),encrypted_k_prf:{iv:b64(iv),ciphertext:b64(encrypted)}});
-status.className='ok';status.textContent='配对完成，可以关闭此页面。';button.hidden=true;
-}catch(e){status.className='error';status.textContent=e.message||String(e);button.disabled=false}};
+if(kprf)kprf.fill(0);status.className='ok';status.textContent='配对完成，可以关闭此页面。';button.hidden=true;
+}catch(e){if(kprf)kprf.fill(0);status.className='error';status.textContent=e.message||String(e);button.disabled=false}};
+addEventListener('pagehide',()=>{if(kprf)kprf.fill(0)});
 })();
 </script></body></html>
