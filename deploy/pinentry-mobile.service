@@ -1,0 +1,36 @@
+[Unit]
+Description=Pinentry Mobile approval daemon
+After=network.target
+
+[Service]
+Type=simple
+User=pinentry-mobile
+Group=pinentry-mobile
+ExecStart=/usr/local/bin/pinentry-mobile daemon
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ConfigurationDirectory=pinentry-mobile
+StateDirectory=pinentry-mobile
+StateDirectoryMode=0700
+RuntimeDirectory=pinentry-mobile
+RuntimeDirectoryMode=0755
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
