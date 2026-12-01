@@ -10,7 +10,7 @@ import (
 
 func TestPairPageIsInteractiveAndSelfContained(t *testing.T) {
 	page := Pair([]byte(`{"pair_id":"pair-test"}`))
-	for _, expected := range []string{"创建 Passkey 并配对", "navigator.credentials.create", "navigator.credentials.get", "history.replaceState", "encrypted_k_prf", "pair-test"} {
+	for _, expected := range []string{"Create Passkey", "navigator.credentials.create", "navigator.credentials.get", "history.replaceState", "encrypted_k_prf", "parseCreationOptionsFromJSON", "parseRequestOptionsFromJSON", "pair-test"} {
 		if !strings.Contains(page, expected) {
 			t.Fatalf("pair page is missing %q", expected)
 		}
@@ -27,10 +27,18 @@ func TestPairPageIsInteractiveAndSelfContained(t *testing.T) {
 
 func TestApprovePageMeetsWeakNetworkBudget(t *testing.T) {
 	page := Approve([]byte(`{"request_id":"request-test","expires_at":"2026-12-01T12:00:00Z"}`))
-	for _, expected := range []string{"验证 Passkey", "autocomplete=\"off\"", "autocorrect=\"off\"", "autocapitalize=\"off\"", "spellcheck=\"false\"", "拒绝操作", "navigator.credentials.get", "pinentry-ctx-v1", "pinentry-pin-v1", "status==='retry'", "request-test"} {
+	for _, expected := range []string{"Verify Passkey", "autocomplete=\"off\"", "autocorrect=\"off\"", "autocapitalize=\"off\"", "spellcheck=\"false\"", "Reject", "navigator.credentials.get", "parseRequestOptionsFromJSON", "pinentry-ctx-v1", "pinentry-pin-v1", "status==='retry'", "request-test"} {
 		if !strings.Contains(page, expected) {
 			t.Fatalf("approval page is missing %q", expected)
 		}
+	}
+	for _, expected := range []string{`<template id="pinTpl">`, `id="pinSlot"`, "reqType==='gpg'&&mode==='pin'", "s.status==='failed'"} {
+		if !strings.Contains(page, expected) {
+			t.Fatalf("approval page is missing %q", expected)
+		}
+	}
+	if before, _, _ := strings.Cut(page, `<template id="pinTpl">`); strings.Contains(before, `id="pin"`) {
+		t.Fatal("password input must only exist inside the template, not in the confirm-mode DOM")
 	}
 	for _, forbidden := range []string{"<script src", "stylesheet", "localStorage", "__PM_BOOT__", "JSON.stringify(proof)"} {
 		if strings.Contains(page, forbidden) {
@@ -55,4 +63,16 @@ func gzipSize(t *testing.T, page string) int {
 		t.Fatal(err)
 	}
 	return compressed.Len()
+}
+
+func TestApprovePageStaysUnderBudgetWithTwoCredentials(t *testing.T) {
+	credential := strings.Repeat("A", 86)
+	boot := `{"request_id":"` + strings.Repeat("f", 32) + `","expires_at":"2026-12-01T12:00:00.123456789Z","assertion":{"publicKey":{"challenge":"` + strings.Repeat("c", 43) +
+		`","timeout":300000,"rpId":"pin.example.com","allowCredentials":[{"type":"public-key","id":"` + credential + `"},{"type":"public-key","id":"` + credential + `"}],"userVerification":"required","extensions":{"prf":{"evalByCredential":{"` +
+		credential + `":{"first":"` + strings.Repeat("s", 43) + `"},"` + strings.Repeat("B", 86) + `":{"first":"` + strings.Repeat("t", 43) + `"}}}}}}}`
+	if size := gzipSize(t, Approve([]byte(boot))); size >= 5*1024 {
+		t.Fatalf("approval page gzip size with two credentials = %d, want < 5 KB", size)
+	} else {
+		t.Logf("two-credential gzip size = %d bytes", size)
+	}
 }
