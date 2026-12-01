@@ -33,7 +33,7 @@ func TestDaemonSendsSafeNotificationToLocalEndpoint(t *testing.T) {
 	}))
 	defer endpoint.Close()
 	socket := filepath.Join(t.TempDir(), "daemon.sock")
-	configPath := filepath.Join(t.TempDir(), "config.toml")
+	configPath := filepath.Join(t.TempDir(), "daemon.toml")
 	devices := filepath.Join(t.TempDir(), "devices.json")
 	contents := fmt.Sprintf(`[server]
 listen = "127.0.0.1:0"
@@ -45,8 +45,6 @@ public_base_url = "https://pin.example.com"
 devices_file = %q
 [security]
 request_timeout_sec = 2
-[routing]
-mode = "mobile"
 [notifier]
 provider = "ntfy"
 [notifier.ntfy]
