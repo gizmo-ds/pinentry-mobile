@@ -4,9 +4,32 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gizmo-ds/pinentry-mobile/web/internal/minify"
 )
+
+func TestDistMatchesSource(t *testing.T) {
+	for name, embedded := range map[string]string{
+		"pair.html":    pairPage,
+		"approve.html": approvePage,
+	} {
+		src, err := os.ReadFile(filepath.Join("src", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := minify.HTML(string(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if embedded != got {
+			t.Fatalf("web/dist/%s is out of date; run 'go generate ./web'", name)
+		}
+	}
+}
 
 func TestPairPageIsInteractiveAndSelfContained(t *testing.T) {
 	page := Pair([]byte(`{"pair_id":"pair-test"}`))
@@ -27,12 +50,12 @@ func TestPairPageIsInteractiveAndSelfContained(t *testing.T) {
 
 func TestApprovePageMeetsWeakNetworkBudget(t *testing.T) {
 	page := Approve([]byte(`{"request_id":"request-test","expires_at":"2026-12-01T12:00:00Z"}`))
-	for _, expected := range []string{"Verify Passkey", "autocomplete=\"off\"", "autocorrect=\"off\"", "autocapitalize=\"off\"", "spellcheck=\"false\"", "Reject", "navigator.credentials.get", "parseRequestOptionsFromJSON", "pinentry-ctx-v1", "pinentry-pin-v1", "status==='retry'", "request-test"} {
+	for _, expected := range []string{"Verify Passkey", "autocomplete=\"off\"", "autocorrect=\"off\"", "autocapitalize=\"off\"", "spellcheck=\"false\"", "Reject", "navigator.credentials.get", "parseRequestOptionsFromJSON", "pinentry-ctx-v1", "pinentry-pin-v1", `"retry"`, "request-test"} {
 		if !strings.Contains(page, expected) {
 			t.Fatalf("approval page is missing %q", expected)
 		}
 	}
-	for _, expected := range []string{`<template id="pinTpl">`, `id="pinSlot"`, "reqType==='gpg'&&mode==='pin'", "s.status==='failed'"} {
+	for _, expected := range []string{`<template id="pinTpl">`, `id="pinSlot"`, `"gpg"`, `"failed"`} {
 		if !strings.Contains(page, expected) {
 			t.Fatalf("approval page is missing %q", expected)
 		}

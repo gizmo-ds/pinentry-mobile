@@ -5,10 +5,12 @@ import (
 	"strings"
 )
 
-//go:embed pair.html
+//go:generate go run gen.go
+
+//go:embed dist/pair.html
 var pairPage string
 
-//go:embed approve.html
+//go:embed dist/approve.html
 var approvePage string
 
 func Pair(boot []byte) string {
